@@ -28,7 +28,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-      - uses: qhquanghuy/shipit@92b780954e4920397a148c5e0a2801a506dc8f13 # same commit as flake.lock
+      - uses: qhquanghuy/shipit@5ef9eeed1812b48f6600ec541d0dd7bc75c07ec6 # same commit as flake.lock
       - name: Coverage summary
         shell: bash
         run: |
