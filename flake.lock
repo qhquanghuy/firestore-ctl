@@ -94,11 +94,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795451430,
-        "narHash": "sha256-gOWBWsupaPgWaCQ9imFn5+NidBg3w7dUvGtCqIRYx8Q=",
+        "lastModified": 1796459291,
+        "narHash": "sha256-ej05uwdev2aQ91Ifvl/L1OH195rGqpt9iUvM7eagWhE=",
         "owner": "qhquanghuy",
         "repo": "shipit",
-        "rev": "92b780954e4920397a148c5e0a2801a506dc8f13",
+        "rev": "5ef9eeed1812b48f6600ec541d0dd7bc75c07ec6",
         "type": "github"
       },
       "original": {
