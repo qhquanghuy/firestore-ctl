@@ -116,8 +116,17 @@ Terms: see `glossary.md`.
   - If ADC exists but fails, report the failure; never switch to the human's (possibly more privileged) gcloud identity.
 - **Named-database routing on every call:** the `google-cloud-resource-prefix` header plus per-call
   `x-goog-request-params`. Requests must never land on `(default)` by accident.
-- **Limits:** 10 s to get a token, 15 s to open the channel, 60 s per Firestore call (including stream
-  drains). A hung call must not hang an agent.
+- **Limits:** 10 s to get a token and 15 s to open the channel are fixed: slowness there is a broken
+  setup. A hung call must not hang an agent.
+  - Each Firestore call, stream drains included, has a deadline: 60 s by default, set with `--timeout` or
+    `FIRECTL_TIMEOUT` (whole seconds or minutes, flag first). There is no overall deadline; wrap with
+    `timeout 10m firectl ...`.
+  - A call past its deadline says `call exceeded 60s; raise --timeout` and exits 1 (#9). A
+    DEADLINE_EXCEEDED that Firestore sends on a limit of its own keeps the server's message
+    (`Firestore returned DeadlineExceeded: ...`), exit 1: raising `--timeout` cannot help there.
+  - A write past its deadline may still have been applied. Running it again is safe (a create then exits
+    4, a guarded write exits 5, an unguarded delete exits 3), or `get` the document to see.
+  - Replaced (0.2.0): a fixed 60 s per call.
 - **`get` uses BatchGetDocuments.** A missing document arrives in-band, so NOT_FOUND can only mean a missing database.
 - **Network failures are exit 1, not 8.** Exit 8 should mean "fix your login or IAM".
 

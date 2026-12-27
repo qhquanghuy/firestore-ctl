@@ -92,6 +92,7 @@ Add a term here before introducing a new concept; rename code when a term change
 |---|---|
 | credential source | Exactly one per run: emulator (`Bearer owner`), ADC (google-cloud-auth), or `gcloud auth print-access-token`. No silent fallback. |
 | ADC | Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, `~/.config/gcloud/application_default_credentials.json`, or GCP metadata. |
+| call deadline | The longest one Firestore call may take, stream drains included: `--timeout` / `FIRECTL_TIMEOUT` (`30s`, `5m`), default `60s`. A call past it exits 1. Code: `CallDeadline` (domain/duration.rs). Getting a token and opening the channel have fixed limits. |
 | routing headers | `google-cloud-resource-prefix` + `x-goog-request-params`, so requests reach the named database. |
 | emulator | Local Firestore (`FIRESTORE_EMULATOR_HOST`); used by the end-to-end tests. |
 
