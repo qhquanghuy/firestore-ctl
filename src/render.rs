@@ -74,18 +74,94 @@ pub fn render(o: &Output, opts: &RenderOpts) -> String {
                 Shape::One(j) => j,
                 Shape::Many(js) => Json::Array(js),
             };
-            let text = match opts.layout {
-                Layout::Pretty => format!("{json:#}"),
-                Layout::Compact => json.to_string(),
-            };
-            line(&escape_json_controls(&text))
+            line(&json_text(&json, opts.layout))
         }
         Format::Jsonl => shape(o, opts.typing)
             .records()
             .into_iter()
-            .map(|j| line(&escape_json_controls(&j.to_string())))
+            .map(|j| line(&json_text(&j, Layout::Compact)))
             .collect(),
     }
+}
+
+/// [`render`] for documents that arrive page by page: the pages and the end, joined, are the same
+/// text. jsonl and json keep no document; a table needs every column before its first line.
+#[derive(Debug)]
+pub struct DocStream {
+    opts: RenderOpts,
+    select: Option<Vec<FieldPath>>,
+    state: Streamed,
+}
+
+#[derive(Debug)]
+enum Streamed {
+    Table(Vec<Document>),
+    Json { opened: bool },
+    Jsonl,
+}
+
+impl DocStream {
+    #[must_use]
+    pub fn new(opts: RenderOpts, select: Option<Vec<FieldPath>>) -> Self {
+        let state = match opts.format {
+            Format::Table => Streamed::Table(Vec::new()),
+            Format::Json => Streamed::Json { opened: false },
+            Format::Jsonl => Streamed::Jsonl,
+        };
+        Self {
+            opts,
+            select,
+            state,
+        }
+    }
+
+    #[must_use]
+    pub fn page(&mut self, docs: &[Document]) -> String {
+        let (typing, layout) = (self.opts.typing, self.opts.layout);
+        let select = self.select.as_deref();
+        let records = docs.iter().map(|d| document_json(d, typing, select));
+        match &mut self.state {
+            Streamed::Table(kept) => {
+                kept.extend_from_slice(docs);
+                String::new()
+            }
+            Streamed::Jsonl => records
+                .map(|j| line(&json_text(&j, Layout::Compact)))
+                .collect(),
+            Streamed::Json { opened } => records.fold(String::new(), |mut out, j| {
+                out.push(if *opened { ',' } else { '[' });
+                *opened = true;
+                match layout {
+                    Layout::Pretty => {
+                        out.push_str("\n  ");
+                        out.push_str(&json_text(&j, layout).replace('\n', "\n  "));
+                    }
+                    Layout::Compact => out.push_str(&json_text(&j, layout)),
+                }
+                out
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn end(self) -> String {
+        match self.state {
+            Streamed::Table(docs) => table_text(&documents_grid(&docs)),
+            Streamed::Json { opened } => line(match (opened, self.opts.layout) {
+                (false, _) => "[]",
+                (true, Layout::Pretty) => "\n]",
+                (true, Layout::Compact) => "]",
+            }),
+            Streamed::Jsonl => String::new(),
+        }
+    }
+}
+
+fn json_text(json: &Json, layout: Layout) -> String {
+    escape_json_controls(&match layout {
+        Layout::Pretty => format!("{json:#}"),
+        Layout::Compact => json.to_string(),
+    })
 }
 
 // serde_json escapes C0 but writes DEL and C1 raw. Outside strings the only raw control is the
@@ -486,6 +562,57 @@ mod tests {
                 let parsed = parsed.map_err(|e| format!("{e}: {out:?}"));
                 prop_assert_eq!(parsed, Ok(expected.clone()));
             }
+        }
+
+        #[test]
+        fn streamed_pages_concatenate_to_the_whole_render(
+            docs in proptest::collection::vec(arb::document(), 0..=6),
+            cuts in proptest::collection::vec(0_usize..=6, 0..=4),
+            select in proptest::option::of(arb::field_path()),
+        ) {
+            let select = select.map(|field| vec![field]);
+            let mut ends: Vec<usize> = cuts
+                .into_iter()
+                .map(|cut| cut.min(docs.len()))
+                .chain([docs.len()])
+                .collect();
+            ends.sort_unstable();
+            let pages: Vec<&[Document]> = ends
+                .iter()
+                .scan(0, |from, &to| Some(&docs[std::mem::replace(from, to)..to]))
+                .collect();
+            let streamed = |pages: &[&[Document]], opts, select| {
+                let mut stream = DocStream::new(opts, select);
+                let mut out: String = pages.iter().map(|page| stream.page(page)).collect();
+                out.push_str(&stream.end());
+                out
+            };
+            for ((format, layout), typing) in [Format::Table, Format::Json, Format::Jsonl]
+                .into_iter()
+                .cartesian_product([Layout::Pretty, Layout::Compact])
+                .cartesian_product([Typing::Typed, Typing::Plain])
+            {
+                let opts = opts(format, layout, typing);
+                let whole = Output::Documents {
+                    docs: docs.clone(),
+                    select: select.clone(),
+                };
+                prop_assert_eq!(
+                    streamed(&pages, opts, select.clone()),
+                    render(&whole, &opts),
+                    "{:?}",
+                    opts
+                );
+            }
+
+            let (a, b) = (doc("users/a", &[]), doc("users/b", &[]));
+            let two = [slice::from_ref(&a), slice::from_ref(&b)];
+            prop_assert_eq!(
+                streamed(&two, compact_json(), None),
+                "[{\"_path\":\"users/a\",\"_updateTime\":\"2026-01-05T10:00:00.123456789Z\",\"data\":{}},\
+                 {\"_path\":\"users/b\",\"_updateTime\":\"2026-01-05T10:00:00.123456789Z\",\"data\":{}}]\n"
+            );
+            prop_assert_eq!(streamed(&[], compact_json(), None), "[]\n");
         }
     }
 

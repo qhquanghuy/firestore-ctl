@@ -81,6 +81,23 @@ Terms: see `glossary.md`.
 ## Reads and output
 
 - **`query` returns 100 documents by default.** `--all` removes the limit; hitting the default prints a note on stderr.
+- **`query --all` scans page by page (#6).**
+  - Each page is one RunQuery call of at most 300 documents, with its own call deadline. The next page starts
+    after a cursor holding the last document's order values and name.
+  - The order sent is Firestore's own implicit order made explicit (explicit order, then inequality-filter
+    fields, then the document name), so pages join with no gap and no repeat.
+  - With `--select`, the order fields are fetched too and dropped before printing.
+  - jsonl and json print each page as it arrives, so memory holds one page; table waits for the last page.
+  - A closed reader stops the scan before the next page: exit 0, nothing on stderr.
+  - An error after the first page exits with its own code and leaves the printed documents on stdout (with
+    json, an unclosed array).
+  - `--offset` applies to the first page only.
+  - The pages are separate reads, not one snapshot: a document written, deleted or moved in the order while
+    the scan runs can be missed or seen twice.
+  - 300 per page: a few MB of typical documents, well inside the deadline.
+  - A hidden `query --page-size N` (needs `--all`) lets the tests make several pages. It is in no `--help`
+    and may change.
+  - Replaced: one call for the whole result, held in memory, under one deadline.
 - **Output format.**
   - jsonl is the default, on a terminal and in a pipe: one compact JSON value per line (a document, a
     collection id, an index, a count, a write result). Humans and agents see the same text; it greps, feeds
@@ -116,11 +133,11 @@ Terms: see `glossary.md`.
   - If ADC exists but fails, report the failure; never switch to the human's (possibly more privileged) gcloud identity.
 - **Named-database routing on every call:** the `google-cloud-resource-prefix` header plus per-call
   `x-goog-request-params`. Requests must never land on `(default)` by accident.
-- **Limits:** 10 s to get a token and 15 s to open the channel are fixed: slowness there is a broken
+- **Limits:** 10 s to get a token and 5 s to open the channel are fixed: slowness there is a broken
   setup. A hung call must not hang an agent.
   - Each Firestore call, stream drains included, has a deadline: 60 s by default, set with `--timeout` or
-    `FIRECTL_TIMEOUT` (whole seconds or minutes, flag first). There is no overall deadline; wrap with
-    `timeout 10m firectl ...`.
+    `FIRECTL_TIMEOUT` (whole seconds or minutes, flag first); each page of `query --all` is its own call.
+    There is no overall deadline; wrap with `timeout 10m firectl ...`.
   - A call past its deadline says `call exceeded 60s; raise --timeout` and exits 1 (#9). A
     DEADLINE_EXCEEDED that Firestore sends on a limit of its own keeps the server's message
     (`Firestore returned DeadlineExceeded: ...`), exit 1: raising `--timeout` cannot help there.

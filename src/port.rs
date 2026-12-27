@@ -1,8 +1,8 @@
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CallDeadline, CollectionId, DocPath, Document, IndexSpec, Query,
-    UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, CollectionId, Cursor, DocPath, Document, IndexSpec,
+    Query, UpdateTime, Value, Write,
 };
 use crate::policy::WriteAccess;
 
@@ -82,7 +82,10 @@ pub enum GatewayError {
 pub trait Firestore {
     async fn get(&self, p: &DocPath) -> Result<Option<Document>, GatewayError>;
 
-    async fn query(&self, q: &Query) -> Result<Vec<Document>, GatewayError>;
+    /// The page starts after the cursor, which holds the values of `q.order` for the last
+    /// document read.
+    async fn query(&self, q: &Query, after: Option<&Cursor>)
+    -> Result<Vec<Document>, GatewayError>;
 
     async fn aggregate(&self, q: &AggregateQuery) -> Result<AggregateResult, GatewayError>;
 

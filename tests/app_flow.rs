@@ -2,15 +2,17 @@
 
 mod support;
 
+use std::num::NonZeroU32;
+use std::ops::ControlFlow;
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use firectl::app::{AppError, Context, Output, Request, authorize, run};
+use firectl::app::{AppError, Context, Output, Request, authorize, run, scan};
 use firectl::cli::Cli;
 use firectl::domain::{
     AggregateQuery, Aggregation, CallDeadline, CollectionPath, DbTarget, DeleteDoc, Direction,
-    DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, NonEmptyVec, Op, OrderBy,
-    Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
+    DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, Limit, NonEmptyVec, Op,
+    OrderBy, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
 };
 use firectl::exit::{exit_code, exit_code_value};
 use firectl::policy::{PolicyError, WriteDenied, WritePolicy};
@@ -415,6 +417,53 @@ async fn fake_refuses_what_it_does_not_model() {
     )
     .await;
     assert!(matches!(r, Err(AppError::Gateway(GatewayError::Other(_)))));
+}
+
+#[tokio::test]
+async fn a_scan_reads_each_page_once_and_stops_when_the_reader_closes() {
+    let users = |n: usize| (1..=n).map(|i| doc(&format!("users/u{i}")));
+    let pages_of = |n| {
+        users(n)
+            .collect::<Vec<_>>()
+            .chunks(2)
+            .map(<[Document]>::to_vec)
+            .collect::<Vec<_>>()
+    };
+    let all = users_query(vec![], vec![]);
+    let two = Limit::from(NonZeroU32::new(2).unwrap());
+    let read = async |fs: &FakeFirestore| {
+        let mut pages = Vec::new();
+        let end = scan(fs, &all, two, |page| {
+            pages.push(page);
+            ControlFlow::<&str>::Continue(())
+        })
+        .await;
+        (pages, end)
+    };
+
+    // One call, so one deadline, per page; with four documents the last call finds nothing.
+    for (stored, calls) in [(5, 3), (4, 3), (0, 1)] {
+        let fs = FakeFirestore::with_all(users(stored));
+        let (pages, end) = read(&fs).await;
+        assert_eq!(end, Ok(ControlFlow::Continue(())), "{stored}");
+        assert_eq!(pages, pages_of(stored), "{stored}");
+        assert_eq!(fs.calls(), vec!["query"; calls], "{stored}");
+    }
+
+    let fs = FakeFirestore::with_all(users(5));
+    let end = scan(&fs, &all, two, |_| ControlFlow::Break("closed")).await;
+    assert_eq!(end, Ok(ControlFlow::Break("closed")));
+    assert_eq!(fs.calls(), ["query"]);
+
+    let fs = FakeFirestore::with_all(users(5)).failing_from_query_call(2);
+    let (pages, end) = read(&fs).await;
+    assert_eq!(pages, pages_of(2));
+    assert_eq!(
+        end,
+        Err(AppError::Gateway(GatewayError::PermissionDenied(
+            "fake: refused query call 2".to_owned()
+        )))
+    );
 }
 
 #[tokio::test]

@@ -102,7 +102,7 @@ project you can reach, which is rarely what you mean.
 firectl get users/u1
 firectl query users --where 'age >= 18' --where 'city == "New York"' --order-by age:desc --limit 20
 firectl query users --select name,address.city --offset 40
-firectl query users --all                        # no limit (default: 100 documents)
+firectl query users --all                        # every document, page by page (default: 100 documents)
 firectl query --group orders --where 'total > 100'     # every collection named "orders", any depth
 firectl query --group orders shops/s1            # only below one document
 firectl count users --where 'active == true' --sum balance --avg age
@@ -214,6 +214,12 @@ Scripts that read the old single array add `--format json`: `firectl query users
 or `firectl query users | jq -s .`. An empty result prints nothing in jsonl (zero records, zero
 lines); `jq -s .` still gives `[]`.
 
+`query --all` prints each page as it arrives: jsonl and json hold one page in memory; a table
+waits for the end. Closing the reader (`| head`) stops the scan with exit 0. An error after the
+first page leaves what was printed (json: an unclosed array) and exits with the error's code.
+The pages are separate reads, not one snapshot: a document written while the scan runs can be
+missed or seen twice.
+
 ### Guarded writes
 
 `--if-unchanged-since <_updateTime>` makes a write succeed only if the document is
@@ -235,7 +241,8 @@ firectl update users/u1 --set status=\"done\" --if-unchanged-since "$t"
 ### Limits
 
 `query` returns at most 100 documents unless `--limit N` or `--all`; when it stops at exactly
-100 by default, a note on stderr says there may be more (stdout is unchanged).
+100 by default, a note on stderr says there may be more (stdout is unchanged). Each page of
+`query --all` is one call with its own deadline, of at most 300 documents.
 
 Each Firestore call has a deadline, 60 s by default; `--timeout 5m` or `FIRECTL_TIMEOUT=5m`
 changes it (whole seconds or minutes). A call past it fails with

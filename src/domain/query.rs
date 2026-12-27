@@ -1,10 +1,14 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
+use itertools::Itertools as _;
+
+use super::document::Document;
 use super::field::FieldPath;
 use super::ids::CollectionId;
 use super::nonempty::NonEmptyVec;
 use super::path::{CollectionPath, DocPath};
-use super::value::Value;
+use super::value::{Fields, Value};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +140,9 @@ impl From<NonZeroU32> for Limit {
 }
 
 impl Limit {
+    /// The page of a scan: a few MB of typical documents, well inside the default call deadline.
+    pub const PAGE: Self = Self(NonZeroU32::new(300).unwrap());
+
     #[must_use]
     pub fn get(self) -> u32 {
         self.0.get()
@@ -150,6 +157,150 @@ pub struct Query {
     pub limit: Option<Limit>,
     pub offset: u32,
     pub select: Option<Vec<FieldPath>>,
+}
+
+/// Firestore's field path for the document name.
+#[must_use]
+pub fn is_document_name(f: &FieldPath) -> bool {
+    f.segments() == ["__name__"]
+}
+
+fn is_inequality(op: Op) -> bool {
+    match op {
+        Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Ne | Op::NotIn => true,
+        Op::Eq | Op::In | Op::ArrayContains | Op::ArrayContainsAny => false,
+    }
+}
+
+impl Query {
+    /// Firestore's implicit order made explicit, as the official SDKs normalise it. The document
+    /// name, which ends it, is left to the adapter.
+    #[must_use]
+    pub fn scan_order(&self) -> Vec<OrderBy> {
+        let direction = self.order.last().map_or(Direction::Asc, |o| o.direction);
+        let implicit = self
+            .filters
+            .iter()
+            .filter(|f| is_inequality(f.op()))
+            .map(Filter::field)
+            .filter(|&field| {
+                !is_document_name(field) && self.order.iter().all(|o| o.field != *field)
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|field| OrderBy {
+                field: field.clone(),
+                direction,
+            });
+        self.order.iter().cloned().chain(implicit).collect()
+    }
+
+    /// The projection a scan sends: it also fetches the fields the cursor is read from. Firestore
+    /// refuses overlapping paths, so only the shortest of a nest stays.
+    #[must_use]
+    pub fn scan_select(&self) -> Option<Vec<FieldPath>> {
+        let selected = self.select.as_ref()?;
+        let order = self.scan_order();
+        let all: Vec<&FieldPath> = selected
+            .iter()
+            .chain(
+                order
+                    .iter()
+                    .map(|o| &o.field)
+                    .filter(|field| !is_document_name(field)),
+            )
+            .collect();
+        Some(
+            all.iter()
+                .copied()
+                .filter(|path| {
+                    !all.iter().any(|other| {
+                        other.segments().len() < path.segments().len()
+                            && path.segments().starts_with(other.segments())
+                    })
+                })
+                .unique()
+                .cloned()
+                .collect(),
+        )
+    }
+}
+
+fn value_at<'a>(fields: &'a Fields, path: &FieldPath) -> Option<&'a Value> {
+    let (first, rest) = path.segments().split_first()?;
+    rest.iter().try_fold(fields.get(first)?, |value, key| {
+        if let Value::Map(m) = value {
+            m.get(key)
+        } else {
+            None
+        }
+    })
+}
+
+fn insert_at(fields: &mut Fields, segments: &[String], value: &Value) {
+    match segments {
+        [] => {}
+        [last] => {
+            fields.insert(last.clone(), value.clone());
+        }
+        [head, rest @ ..] => {
+            let child = fields
+                .entry(head.clone())
+                .or_insert_with(|| Value::Map(Fields::new()));
+            if let Value::Map(m) = child {
+                insert_at(m, rest, value);
+            }
+        }
+    }
+}
+
+/// The client-side copy of a Firestore projection.
+#[must_use]
+pub fn project(fields: &Fields, paths: &[FieldPath]) -> Fields {
+    paths.iter().fold(Fields::new(), |mut kept, path| {
+        if let Some(value) = value_at(fields, path) {
+            insert_at(&mut kept, path.segments(), value);
+        }
+        kept
+    })
+}
+
+/// Where a page starts: the order values and doc path of the last document read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cursor {
+    values: Vec<Value>,
+    last: DocPath,
+}
+
+impl Cursor {
+    /// `None` when the document lacks one of the order fields.
+    #[must_use]
+    pub fn after(doc: &Document, order: &[OrderBy]) -> Option<Self> {
+        order
+            .iter()
+            .map(|o| {
+                if is_document_name(&o.field) {
+                    Some(Value::Ref(doc.path.clone()))
+                } else {
+                    value_at(&doc.data, &o.field).cloned()
+                }
+            })
+            .collect::<Option<_>>()
+            .map(|values| Self {
+                values,
+                last: doc.path.clone(),
+            })
+    }
+
+    #[must_use]
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    #[must_use]
+    pub fn last(&self) -> &DocPath {
+        &self.last
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +318,12 @@ pub struct AggregateQuery {
 
 #[cfg(test)]
 mod tests {
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
     use super::*;
+    use crate::domain::arb;
 
     fn field() -> FieldPath {
         "a".parse().unwrap()
@@ -211,5 +367,215 @@ mod tests {
         );
         assert!(Filter::new(field(), Op::ArrayContainsAny, list(2)).is_ok());
         assert!(Filter::new(field(), Op::Lt, Value::Int(1)).is_ok());
+    }
+
+    fn paths(fields: &[&str]) -> Vec<FieldPath> {
+        fields.iter().map(|f| f.parse().unwrap()).collect()
+    }
+
+    fn orders(terms: &[&str]) -> Vec<OrderBy> {
+        terms.iter().map(|o| o.parse().unwrap()).collect()
+    }
+
+    fn scanned(filters: &[&str], order: &[&str], select: Option<&[&str]>) -> Query {
+        Query {
+            scope: Scope::Collection("users".parse().unwrap()),
+            filters: filters.iter().map(|f| f.parse().unwrap()).collect(),
+            order: orders(order),
+            limit: None,
+            offset: 0,
+            select: select.map(paths),
+        }
+    }
+
+    #[test]
+    fn scan_query_makes_the_implicit_order_explicit_and_widens_the_projection() {
+        type Case = (
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let ordered: [Case; 6] = [
+            (&["age >= 18"], &[], &["age"]),
+            (
+                &["age > 1", "b != 2"],
+                &["name:desc"],
+                &["name:desc", "age:desc", "b:desc"],
+            ),
+            (&["age < 9"], &["age"], &["age"]),
+            (&["a == 1"], &[], &[]),
+            (&["a not-in [1]"], &[], &["a"]),
+            (&["__name__ > ref:users/u1"], &[], &[]),
+        ];
+        for (filters, order, expected) in ordered {
+            assert_eq!(
+                scanned(filters, order, None).scan_order(),
+                orders(expected),
+                "{filters:?} {order:?}"
+            );
+        }
+        let projected: [Case; 4] = [
+            (&["tag"], &["n"], &["tag", "n"]),
+            (&["a"], &["a.b"], &["a"]),
+            (&["a.b"], &["a"], &["a"]),
+            (&["a"], &["__name__"], &["a"]),
+        ];
+        for (select, order, expected) in projected {
+            assert_eq!(
+                scanned(&[], order, Some(select)).scan_select(),
+                Some(paths(expected)),
+                "{select:?} {order:?}"
+            );
+        }
+        assert_eq!(scanned(&[], &["n"], None).scan_select(), None);
+    }
+
+    // One segment, so a key with dots or backticks stays one field.
+    fn key_path(key: &str) -> FieldPath {
+        FieldPath::from_segments([key.to_owned()]).unwrap()
+    }
+
+    fn ascending(paths: impl IntoIterator<Item = FieldPath>) -> Vec<OrderBy> {
+        paths
+            .into_iter()
+            .map(|field| OrderBy {
+                field,
+                direction: Direction::Asc,
+            })
+            .collect()
+    }
+
+    fn document_and_order() -> impl Strategy<Value = (Document, Vec<FieldPath>)> {
+        arb::document()
+            .prop_filter("a field with a name", |d| {
+                d.data.keys().any(|k| !k.is_empty())
+            })
+            .prop_flat_map(|d| {
+                let paths: Vec<FieldPath> = d
+                    .data
+                    .keys()
+                    .filter(|k| !k.is_empty())
+                    .map(|k| key_path(k))
+                    .chain([key_path("__name__")])
+                    .collect();
+                (Just(d), vec(select(paths), 1..=3))
+            })
+    }
+
+    fn field_paths(fields: &Fields) -> Vec<Vec<String>> {
+        fields
+            .iter()
+            .filter(|(key, _)| !key.is_empty())
+            .flat_map(|(key, value)| {
+                let below = if let Value::Map(m) = value {
+                    field_paths(m)
+                } else {
+                    Vec::new()
+                };
+                std::iter::once(vec![key.clone()]).chain(
+                    below
+                        .into_iter()
+                        .map(|rest| [vec![key.clone()], rest].concat()),
+                )
+            })
+            .collect()
+    }
+
+    fn fields_and_selections() -> impl Strategy<Value = (Fields, Vec<FieldPath>, Vec<FieldPath>)> {
+        (arb::fields(), vec(arb::field_path(), 1..=2)).prop_flat_map(|(f, others)| {
+            let pool: Vec<FieldPath> = field_paths(&f)
+                .into_iter()
+                .map(|segments| FieldPath::from_segments(segments).unwrap())
+                .chain(others)
+                .collect();
+            (
+                Just(f),
+                vec(select(pool.clone()), 0..=3),
+                vec(select(pool), 0..=3),
+            )
+        })
+    }
+
+    proptest! {
+        #![proptest_config(arb::config())]
+
+        #[test]
+        fn projecting_again_keeps_only_the_selected_fields(
+            (f, s, extra) in fields_and_selections(),
+        ) {
+            let projected = project(&f, &s);
+            let wider = project(&f, &[s.clone(), extra].concat());
+            prop_assert!(arb::same_fields(&project(&wider, &s), &projected));
+            for key in projected.keys() {
+                prop_assert!(s.iter().any(|p| p.segments()[0] == *key), "{key:?} {s:?}");
+            }
+            for path in &s {
+                let kept = value_at(&projected, path);
+                let stored = value_at(&f, path);
+                prop_assert_eq!(kept.is_some(), stored.is_some(), "{}", path);
+                if let (Some(kept), Some(stored)) = (kept, stored) {
+                    prop_assert!(arb::same(kept, stored), "{path}");
+                }
+            }
+
+            let map = |entries: &[(&str, Value)]| {
+                entries
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .collect::<Fields>()
+            };
+            let inner = map(&[("b", Value::Int(1)), ("c", Value::Int(2))]);
+            let example = map(&[("a", Value::Map(inner)), ("n", Value::Int(3))]);
+            let a_b = paths(&["a.b"]);
+            let again = project(&project(&example, &paths(&["a.b", "n"])), &a_b);
+            prop_assert_eq!(&again, &map(&[("a", Value::Map(map(&[("b", Value::Int(1))])))]));
+            prop_assert_eq!(project(&example, &a_b), again);
+        }
+
+        #[test]
+        fn cursor_holds_the_order_values_of_the_last_document(
+            (d, paths) in document_and_order(),
+        ) {
+            let cursor = Cursor::after(&d, &ascending(paths.clone()));
+            prop_assert!(cursor.is_some());
+            let cursor = cursor.unwrap();
+            prop_assert_eq!(cursor.last(), &d.path);
+            prop_assert_eq!(cursor.values().len(), paths.len());
+            for (path, value) in paths.iter().zip(cursor.values()) {
+                let stored = if is_document_name(path) {
+                    Value::Ref(d.path.clone())
+                } else {
+                    d.data[&path.segments()[0]].clone()
+                };
+                prop_assert!(arb::same(value, &stored), "{path}: {value:?} {stored:?}");
+            }
+            let absent = key_path(&format!("{}x", d.data.keys().join("")));
+            let more = ascending(paths.into_iter().chain([absent]));
+            prop_assert_eq!(Cursor::after(&d, &more), None);
+
+            let nested = Document {
+                path: "items/i1".parse().unwrap(),
+                data: Fields::from([
+                    ("n".to_owned(), Value::Int(7)),
+                    (
+                        "a".to_owned(),
+                        Value::Map(Fields::from([("b".to_owned(), Value::Int(1))])),
+                    ),
+                ]),
+                ..d
+            };
+            let after = |order: &[&str]| {
+                Cursor::after(&nested, &orders(order)).map(|c| c.values().to_vec())
+            };
+            prop_assert_eq!(
+                after(&["n", "a.b", "__name__"]),
+                Some(vec![
+                    Value::Int(7),
+                    Value::Int(1),
+                    Value::Ref(nested.path.clone()),
+                ])
+            );
+            prop_assert_eq!(after(&["n.b"]), None);
+        }
     }
 }

@@ -103,6 +103,42 @@ fn help_states_the_output_defaults() {
 }
 
 #[test]
+fn help_documents_paging_and_hides_the_page_size() {
+    firectl().arg("--help").assert().success().stdout(
+        contains("each page of `query --all`")
+            .and(contains("`query --all` prints each page as it arrives"))
+            .and(contains("page-size").not()),
+    );
+    firectl()
+        .args(["query", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("one page at a time").and(contains("page-size").not()));
+    for sub in [
+        "get",
+        "count",
+        "collections",
+        "indexes",
+        "set",
+        "update",
+        "delete",
+        "completions",
+    ] {
+        firectl()
+            .args([sub, "--help"])
+            .assert()
+            .success()
+            .stdout(contains("page-size").not());
+    }
+    let offered = candidates(&["firectl", "query", "users", "--"]);
+    assert!(offered.contains(&"--all".to_owned()), "{offered:?}");
+    assert!(
+        offered.iter().all(|c| !c.contains("page-size")),
+        "{offered:?}"
+    );
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([

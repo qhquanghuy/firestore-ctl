@@ -416,7 +416,7 @@ fn fetch_fields(target: &DbTarget, scope: &Scope) -> Option<Vec<String>> {
     };
     within_deadline(async {
         let fs = grpc::connect(target, CallDeadline::default()).await.ok()?;
-        let docs = fs.query(&query).await.ok()?;
+        let docs = fs.query(&query, None).await.ok()?;
         Some(
             field_names(&docs)
                 .iter()

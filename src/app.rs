@@ -1,8 +1,11 @@
+use std::convert::Infallible;
+use std::ops::ControlFlow;
+
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CollectionId, DbTarget, DocPath, Document, FieldPath, IndexAdvice,
-    Query, Write, required_index,
+    AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldPath,
+    IndexAdvice, Limit, Query, Write, project, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -72,6 +75,21 @@ enum Cleared {
     Write(Write, WriteAccess),
 }
 
+impl Authorized {
+    /// The query to read with [`scan`]: one without a limit.
+    #[must_use]
+    pub fn scan(&self) -> Option<&Query> {
+        match &self.0 {
+            Cleared::Query(q) => q.limit.is_none().then_some(q),
+            Cleared::Get(_)
+            | Cleared::Aggregate(_)
+            | Cleared::Collections(_)
+            | Cleared::Indexes(_)
+            | Cleared::Write(..) => None,
+        }
+    }
+}
+
 pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
     match req {
         Request::Write(w) => ctx
@@ -104,14 +122,25 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .map_err(AppError::Gateway)?
             .map(Output::Document)
             .ok_or(AppError::NotFound(p)),
-        Cleared::Query(q) => fs
-            .query(&q)
-            .await
-            .map(|docs| Output::Documents {
+        Cleared::Query(q) => {
+            let docs = if q.limit.is_none() {
+                let mut docs = Vec::new();
+                let ControlFlow::Continue(()) = scan(fs, &q, Limit::PAGE, |page| {
+                    docs.extend(page);
+                    ControlFlow::<Infallible>::Continue(())
+                })
+                .await?;
+                docs
+            } else {
+                fs.query(&q, None)
+                    .await
+                    .map_err(|e| index_error(e, || required_index(&q)))?
+            };
+            Ok(Output::Documents {
                 docs,
-                select: q.select.clone(),
+                select: q.select,
             })
-            .map_err(|e| index_error(e, || required_index(&q))),
+        }
         Cleared::Aggregate(a) => fs
             .aggregate(&a)
             .await
@@ -127,6 +156,60 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .await
             .map(Output::Indexes)
             .map_err(AppError::Gateway),
+    }
+}
+
+/// Reads the result of `q` page by page, until the last page or until `on_page` breaks.
+pub async fn scan<F: Firestore, B>(
+    fs: &F,
+    q: &Query,
+    page_size: Limit,
+    mut on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
+) -> Result<ControlFlow<B>, AppError> {
+    let mut page = Query {
+        order: q.scan_order(),
+        select: q.scan_select(),
+        limit: Some(page_size),
+        ..q.clone()
+    };
+    // The fields to cut each document back to, when the order fields were fetched too.
+    let selected = q.select.as_deref().filter(|_| page.select != q.select);
+    let mut after = None;
+    loop {
+        let docs = fs
+            .query(&page, after.as_ref())
+            .await
+            .map_err(|e| index_error(e, || required_index(q)))?;
+        let full = usize::try_from(page_size.get()).is_ok_and(|size| docs.len() >= size);
+        // Only a full page is followed by a call, so only then is a cursor needed.
+        let next = docs.last().filter(|_| full).map(|last| {
+            Cursor::after(last, &page.order).ok_or_else(|| {
+                AppError::Gateway(GatewayError::Other(format!(
+                    "cannot continue the scan after {}: it lacks an order field",
+                    last.path
+                )))
+            })
+        });
+        let docs: Vec<Document> = match selected {
+            Some(fields) => docs
+                .into_iter()
+                .map(|d| Document {
+                    data: project(&d.data, fields),
+                    ..d
+                })
+                .collect(),
+            None => docs,
+        };
+        if !docs.is_empty()
+            && let ControlFlow::Break(stop) = on_page(docs)
+        {
+            return Ok(ControlFlow::Break(stop));
+        }
+        let Some(next) = next else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        after = Some(next?);
+        page.offset = 0;
     }
 }
 

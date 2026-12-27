@@ -1,30 +1,46 @@
 #![expect(clippy::print_stderr, reason = "main is the only place that prints")]
 
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal as _};
+use std::ops::ControlFlow;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 use clap_complete::CompleteEnv;
-use firectl::app::{self, AppError, Context};
+use firectl::app::{self, AppError, Context, Output};
 use firectl::cli::{Cli, Cmd, truncation_note};
 use firectl::complete::{COMPLETE_VAR, registration_line, shells};
 use firectl::domain::DbTarget;
 use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
-use firectl::render::{render, render_error};
+use firectl::render::{DocStream, render, render_error};
 
-/// A closed pipe (`| head`) means the reader went away, which is not an error worth reporting.
-fn emit(text: &str) -> ExitCode {
-    match io::stdout().write_all(text.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+/// Flushed, because stdout is line-buffered even in a pipe. A closed pipe (`| head`) means the
+/// reader went away, which is not an error worth reporting.
+fn write_out(out: &mut impl io::Write, text: &str) -> ControlFlow<ExitCode> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ControlFlow::Break(ExitCode::SUCCESS),
         Err(e) => {
             eprintln!("cannot write output: {e}");
-            ExitCode::from(1)
+            ControlFlow::Break(ExitCode::from(1))
         }
     }
+}
+
+fn emit(text: &str) -> ExitCode {
+    match write_out(&mut io::stdout().lock(), text) {
+        ControlFlow::Continue(()) => ExitCode::SUCCESS,
+        ControlFlow::Break(code) => code,
+    }
+}
+
+enum Done {
+    /// Still to be rendered.
+    Output(Output),
+    /// A scan, printed as it arrived.
+    Scanned(ExitCode),
 }
 
 fn fail(e: &AppError, target: &DbTarget) -> ExitCode {
@@ -83,6 +99,7 @@ async fn run() -> ExitCode {
 
     let is_write = cli.cmd.is_write();
     let default_limit = cli.cmd.uses_default_limit();
+    let page_size = cli.page_size();
     let parsed = WritePolicy::from_env_value(std::env::var("FIRECTL_WRITABLE").ok().as_deref());
     let ctx = match effective_policy(parsed, is_write) {
         Ok(policy) => Context {
@@ -103,17 +120,72 @@ async fn run() -> ExitCode {
         let fs = grpc::connect(&target, deadline)
             .await
             .map_err(AppError::Gateway)?;
-        app::run(&fs, authorized).await
+        if let Some(q) = authorized.scan() {
+            let mut stream = DocStream::new(opts, q.select.clone());
+            let end = app::scan(&fs, q, page_size, |docs| {
+                write_out(&mut io::stdout().lock(), &stream.page(&docs))
+            })
+            .await?;
+            Ok(Done::Scanned(match end {
+                ControlFlow::Continue(()) => emit(&stream.end()),
+                ControlFlow::Break(code) => code,
+            }))
+        } else {
+            app::run(&fs, authorized).await.map(Done::Output)
+        }
     }
     .await;
 
     match outcome {
-        Ok(output) => {
+        Ok(Done::Output(output)) => {
             if let Some(note) = truncation_note(default_limit, &output) {
                 eprint!("{note}");
             }
             emit(&render(&output, &opts))
         }
+        Ok(Done::Scanned(code)) => code,
         Err(e) => fail(&e, &target),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    enum Fails {
+        Write(io::ErrorKind),
+        Flush(io::ErrorKind),
+    }
+
+    impl io::Write for Fails {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            match self {
+                Self::Write(kind) => Err((*kind).into()),
+                Self::Flush(_) => Ok(buf.len()),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            match self {
+                Self::Write(_) => Ok(()),
+                Self::Flush(kind) => Err((*kind).into()),
+            }
+        }
+    }
+
+    #[test]
+    fn write_out_breaks_with_exit_0_for_a_closed_reader_and_1_for_other_errors() {
+        let mut out = Vec::new();
+        assert_eq!(write_out(&mut out, "a\n"), ControlFlow::Continue(()));
+        assert_eq!(out, b"a\n");
+
+        let closed = ControlFlow::Break(ExitCode::SUCCESS);
+        let broken = io::ErrorKind::BrokenPipe;
+        assert_eq!(write_out(&mut Fails::Write(broken), "a\n"), closed);
+        assert_eq!(write_out(&mut Fails::Flush(broken), "a\n"), closed);
+        assert_eq!(
+            write_out(&mut Fails::Write(io::ErrorKind::PermissionDenied), "a\n"),
+            ControlFlow::Break(ExitCode::from(1))
+        );
     }
 }

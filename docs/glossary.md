@@ -50,6 +50,9 @@ Add a term here before introducing a new concept; rename code when a term change
 | projection / select | Only some fields returned (`--select`); output carries the `_select` marker. | `Query::select` |
 | aggregation | `count`, `sum`, `avg` computed by the server. | `Aggregation`, `AggregateQuery` |
 | default limit | 100 documents unless `--limit`/`--all`; hitting it prints a note on stderr. | cli.rs |
+| scan | `query --all`: the query read page by page, each page starting after the cursor of the one before. Each page is one call with its own call deadline. | `app::scan` (app.rs) |
+| page | The documents one call of a scan returns, at most 300. | `Limit::PAGE` (domain/query.rs) |
+| cursor | The order values and doc path of the last document of a page; the next page starts after it. | `Cursor` (domain/query.rs) |
 | index advice | What firectl prints when a query needs a missing index: a composite `gcloud` command, or (single-field) a description + console URL. | `IndexAdvice` (domain/index.rs) |
 
 ## Writes
@@ -83,6 +86,7 @@ Add a term here before introducing a new concept; rename code when a term change
 | adapter | An implementation of the port: real gRPC, or the in-memory fake in tests. | `GrpcFirestore` (grpc.rs), `FakeFirestore` (tests/support/fake.rs) |
 | gateway error | Failure reported by the port (not found, already exists, precondition failed, missing index, auth, permission…). "Gateway" = the port's error side. | `GatewayError` (port.rs) |
 | render | Turning an `Output`/error into text; pure, returns `String`. | `RenderOpts`, `Format`, `Layout`, `Typing` (render.rs) |
+| streaming writer | Turns each page of a scan into text as it arrives; json opens the array on the first page and closes it at the end. | `DocStream` (render.rs) |
 | output format | `table`, `json` or `jsonl`; jsonl by default, json for `get`. | `Format` (render.rs), `Cmd::default_format` (cli.rs) |
 | exit code | 0 ok, 1 other, 2 usage/input, 3 document not found, 4 already exists, 5 guard failed, 6 write denied, 7 missing index, 8 auth/permission. | exit.rs |
 
@@ -92,7 +96,7 @@ Add a term here before introducing a new concept; rename code when a term change
 |---|---|
 | credential source | Exactly one per run: emulator (`Bearer owner`), ADC (google-cloud-auth), or `gcloud auth print-access-token`. No silent fallback. |
 | ADC | Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, `~/.config/gcloud/application_default_credentials.json`, or GCP metadata. |
-| call deadline | The longest one Firestore call may take, stream drains included: `--timeout` / `FIRECTL_TIMEOUT` (`30s`, `5m`), default `60s`. A call past it exits 1. Code: `CallDeadline` (domain/duration.rs). Getting a token and opening the channel have fixed limits. |
+| call deadline | The longest one Firestore call may take, stream drains included; each page of a scan is one call: `--timeout` / `FIRECTL_TIMEOUT` (`30s`, `5m`), default `60s`. A call past it exits 1. Code: `CallDeadline` (domain/duration.rs). Getting a token and opening the channel have fixed limits. |
 | routing headers | `google-cloud-resource-prefix` + `x-goog-request-params`, so requests reach the named database. |
 | emulator | Local Firestore (`FIRESTORE_EMULATOR_HOST`); used by the end-to-end tests. |
 
