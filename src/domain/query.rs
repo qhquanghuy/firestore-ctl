@@ -8,7 +8,7 @@ use super::field::FieldPath;
 use super::ids::CollectionId;
 use super::nonempty::NonEmptyVec;
 use super::path::{CollectionPath, DocPath};
-use super::value::Value;
+use super::value::{Fields, Value};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +223,17 @@ impl Query {
     }
 }
 
+fn value_at<'a>(fields: &'a Fields, path: &FieldPath) -> Option<&'a Value> {
+    let (first, rest) = path.segments().split_first()?;
+    rest.iter().try_fold(fields.get(first)?, |value, key| {
+        if let Value::Map(m) = value {
+            m.get(key)
+        } else {
+            None
+        }
+    })
+}
+
 /// Where a page starts: the order values and doc path of the last document read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cursor {
@@ -231,12 +242,23 @@ pub struct Cursor {
 }
 
 impl Cursor {
+    /// `None` when the document lacks one of the order fields.
     #[must_use]
-    pub fn after(doc: &Document, _order: &[OrderBy]) -> Option<Self> {
-        Some(Self {
-            values: Vec::new(),
-            last: doc.path.clone(),
-        })
+    pub fn after(doc: &Document, order: &[OrderBy]) -> Option<Self> {
+        order
+            .iter()
+            .map(|o| {
+                if is_document_name(&o.field) {
+                    Some(Value::Ref(doc.path.clone()))
+                } else {
+                    value_at(&doc.data, &o.field).cloned()
+                }
+            })
+            .collect::<Option<_>>()
+            .map(|values| Self {
+                values,
+                last: doc.path.clone(),
+            })
     }
 
     #[must_use]
@@ -270,7 +292,7 @@ mod tests {
     use proptest::sample::select;
 
     use super::*;
-    use crate::domain::{Fields, arb};
+    use crate::domain::arb;
 
     fn field() -> FieldPath {
         "a".parse().unwrap()
