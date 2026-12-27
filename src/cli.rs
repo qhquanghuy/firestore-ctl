@@ -86,6 +86,7 @@ Concurrency:
 Environment:
   FIRECTL_PROJECT    default for --project
   FIRECTL_DATABASE   default for --database (otherwise "(default)")
+  FIRECTL_TIMEOUT    default for --timeout (otherwise 60s)
   Flags win over environment variables.
 
 Completion:
@@ -104,7 +105,7 @@ Output:
 Exit codes:
   (the process exit codes; match on these in scripts)
   0  ok
-  1  other error (including a missing database or project)
+  1  other error (including a missing database or project, or a call past its deadline)
   2  usage error (bad flag, path, filter, field op or --data)
   3  document not found
   4  already exists
