@@ -152,6 +152,24 @@ pub struct Query {
     pub select: Option<Vec<FieldPath>>,
 }
 
+/// Firestore's field path for the document name.
+#[must_use]
+pub fn is_document_name(f: &FieldPath) -> bool {
+    f.segments() == ["__name__"]
+}
+
+impl Query {
+    #[must_use]
+    pub fn scan_order(&self) -> Vec<OrderBy> {
+        self.order.clone()
+    }
+
+    #[must_use]
+    pub fn scan_select(&self) -> Option<Vec<FieldPath>> {
+        self.select.clone()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Aggregation {
     Count,
@@ -211,5 +229,66 @@ mod tests {
         );
         assert!(Filter::new(field(), Op::ArrayContainsAny, list(2)).is_ok());
         assert!(Filter::new(field(), Op::Lt, Value::Int(1)).is_ok());
+    }
+
+    fn paths(fields: &[&str]) -> Vec<FieldPath> {
+        fields.iter().map(|f| f.parse().unwrap()).collect()
+    }
+
+    fn orders(terms: &[&str]) -> Vec<OrderBy> {
+        terms.iter().map(|o| o.parse().unwrap()).collect()
+    }
+
+    fn scanned(filters: &[&str], order: &[&str], select: Option<&[&str]>) -> Query {
+        Query {
+            scope: Scope::Collection("users".parse().unwrap()),
+            filters: filters.iter().map(|f| f.parse().unwrap()).collect(),
+            order: orders(order),
+            limit: None,
+            offset: 0,
+            select: select.map(paths),
+        }
+    }
+
+    #[test]
+    fn scan_query_makes_the_implicit_order_explicit_and_widens_the_projection() {
+        type Case = (
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let ordered: [Case; 6] = [
+            (&["age >= 18"], &[], &["age"]),
+            (
+                &["age > 1", "b != 2"],
+                &["name:desc"],
+                &["name:desc", "age:desc", "b:desc"],
+            ),
+            (&["age < 9"], &["age"], &["age"]),
+            (&["a == 1"], &[], &[]),
+            (&["a not-in [1]"], &[], &["a"]),
+            (&["__name__ > ref:users/u1"], &[], &[]),
+        ];
+        for (filters, order, expected) in ordered {
+            assert_eq!(
+                scanned(filters, order, None).scan_order(),
+                orders(expected),
+                "{filters:?} {order:?}"
+            );
+        }
+        let projected: [Case; 4] = [
+            (&["tag"], &["n"], &["tag", "n"]),
+            (&["a"], &["a.b"], &["a"]),
+            (&["a.b"], &["a"], &["a"]),
+            (&["a"], &["__name__"], &["a"]),
+        ];
+        for (select, order, expected) in projected {
+            assert_eq!(
+                scanned(&[], order, Some(select)).scan_select(),
+                Some(paths(expected)),
+                "{select:?} {order:?}"
+            );
+        }
+        assert_eq!(scanned(&[], &["n"], None).scan_select(), None);
     }
 }
