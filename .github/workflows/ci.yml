@@ -13,11 +13,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # One job runs every check once: ShipIt's recheck runs `.config/shipit.toml`'s commands (fmt,
-  # clippy, rustdoc, then every test under coverage with the emulator); the steps after it only
-  # read that run's coverage data. The Nix packaging is built by the release workflow.
+  # One job runs every check once: the check gate's commands (fmt, clippy, rustdoc, then every
+  # test under coverage with the emulator); the steps after it only read that run's coverage data.
+  # The ShipIt setup is private, so CI runs the commands itself. The Nix packaging is built by the
+  # release workflow.
   gate:
-    name: shipit recheck (fmt, clippy, rustdoc, all tests with coverage)
+    name: fmt, clippy, rustdoc, all tests with coverage
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
@@ -25,10 +26,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-      - uses: qhquanghuy/shipit@5ef9eeed1812b48f6600ec541d0dd7bc75c07ec6 # same commit as flake.lock
+      - name: Format
+        run: nix develop --command cargo fmt --check
+      - name: Clippy
+        run: nix develop --command cargo clippy --all-targets -- -D warnings
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: nix develop --command cargo doc --no-deps --document-private-items
+      - name: All tests with coverage (emulator included)
+        run: nix develop --command firebase emulators:exec --only firestore --project demo-firectl 'cargo llvm-cov nextest --run-ignored all --no-report'
       - name: Coverage summary
         shell: bash
         run: |
