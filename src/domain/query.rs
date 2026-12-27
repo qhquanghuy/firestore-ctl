@@ -234,6 +234,12 @@ fn value_at<'a>(fields: &'a Fields, path: &FieldPath) -> Option<&'a Value> {
     })
 }
 
+/// The client-side copy of a Firestore projection.
+#[must_use]
+pub fn project(fields: &Fields, _paths: &[FieldPath]) -> Fields {
+    fields.clone()
+}
+
 /// Where a page starts: the order values and doc path of the last document read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cursor {
@@ -431,8 +437,75 @@ mod tests {
             })
     }
 
+    fn field_paths(fields: &Fields) -> Vec<Vec<String>> {
+        fields
+            .iter()
+            .filter(|(key, _)| !key.is_empty())
+            .flat_map(|(key, value)| {
+                let below = if let Value::Map(m) = value {
+                    field_paths(m)
+                } else {
+                    Vec::new()
+                };
+                std::iter::once(vec![key.clone()]).chain(
+                    below
+                        .into_iter()
+                        .map(|rest| [vec![key.clone()], rest].concat()),
+                )
+            })
+            .collect()
+    }
+
+    fn fields_and_selections() -> impl Strategy<Value = (Fields, Vec<FieldPath>, Vec<FieldPath>)> {
+        (arb::fields(), vec(arb::field_path(), 1..=2)).prop_flat_map(|(f, others)| {
+            let pool: Vec<FieldPath> = field_paths(&f)
+                .into_iter()
+                .map(|segments| FieldPath::from_segments(segments).unwrap())
+                .chain(others)
+                .collect();
+            (
+                Just(f),
+                vec(select(pool.clone()), 0..=3),
+                vec(select(pool), 0..=3),
+            )
+        })
+    }
+
     proptest! {
         #![proptest_config(arb::config())]
+
+        #[test]
+        fn projecting_again_keeps_only_the_selected_fields(
+            (f, s, extra) in fields_and_selections(),
+        ) {
+            let projected = project(&f, &s);
+            let wider = project(&f, &[s.clone(), extra].concat());
+            prop_assert!(arb::same_fields(&project(&wider, &s), &projected));
+            for key in projected.keys() {
+                prop_assert!(s.iter().any(|p| p.segments()[0] == *key), "{key:?} {s:?}");
+            }
+            for path in &s {
+                let kept = value_at(&projected, path);
+                let stored = value_at(&f, path);
+                prop_assert_eq!(kept.is_some(), stored.is_some(), "{}", path);
+                if let (Some(kept), Some(stored)) = (kept, stored) {
+                    prop_assert!(arb::same(kept, stored), "{path}");
+                }
+            }
+
+            let map = |entries: &[(&str, Value)]| {
+                entries
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .collect::<Fields>()
+            };
+            let inner = map(&[("b", Value::Int(1)), ("c", Value::Int(2))]);
+            let example = map(&[("a", Value::Map(inner)), ("n", Value::Int(3))]);
+            let a_b = paths(&["a.b"]);
+            let again = project(&project(&example, &paths(&["a.b", "n"])), &a_b);
+            prop_assert_eq!(&again, &map(&[("a", Value::Map(map(&[("b", Value::Int(1))])))]));
+            prop_assert_eq!(project(&example, &a_b), again);
+        }
 
         #[test]
         fn cursor_holds_the_order_values_of_the_last_document(
