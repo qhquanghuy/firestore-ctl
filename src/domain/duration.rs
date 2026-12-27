@@ -80,4 +80,33 @@ mod tests {
             prop_assert_eq!(minutes.unwrap().to_string(), format!("{}s", 60 * n));
         }
     }
+
+    #[test]
+    fn call_deadline_rejects_malformed_text() {
+        for text in [
+            "",
+            "0s",
+            "0m",
+            "60",
+            "1h",
+            "5S",
+            "+5s",
+            "-5s",
+            " 5s",
+            "5s ",
+            "5 s",
+            "1.5s",
+            "s",
+            // Past `u64`, then past it only once the minutes are seconds.
+            "18446744073709551616s",
+            "307445734561825861m",
+        ] {
+            let parsed = text.parse::<CallDeadline>();
+            assert!(
+                matches!(&parsed, Err(e) if e.to_string().contains(text)
+                    && e.to_string().contains("30s or 5m")),
+                "{text:?} gave {parsed:?}"
+            );
+        }
+    }
 }
