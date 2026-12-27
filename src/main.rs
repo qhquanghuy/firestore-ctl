@@ -1,6 +1,7 @@
 #![expect(clippy::print_stderr, reason = "main is the only place that prints")]
 
 use std::io::{self, IsTerminal as _, Write as _};
+use std::ops::ControlFlow;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
@@ -14,6 +15,14 @@ use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
 use firectl::render::{render, render_error};
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "emit calls it in the next commit")
+)]
+fn write_out(_out: &mut impl io::Write, _text: &str) -> ControlFlow<ExitCode> {
+    ControlFlow::Continue(())
+}
 
 /// A closed pipe (`| head`) means the reader went away, which is not an error worth reporting.
 fn emit(text: &str) -> ExitCode {
@@ -115,5 +124,47 @@ async fn run() -> ExitCode {
             emit(&render(&output, &opts))
         }
         Err(e) => fail(&e, &target),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    enum Fails {
+        Write(io::ErrorKind),
+        Flush(io::ErrorKind),
+    }
+
+    impl io::Write for Fails {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            match self {
+                Self::Write(kind) => Err((*kind).into()),
+                Self::Flush(_) => Ok(buf.len()),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            match self {
+                Self::Write(_) => Ok(()),
+                Self::Flush(kind) => Err((*kind).into()),
+            }
+        }
+    }
+
+    #[test]
+    fn write_out_breaks_with_exit_0_for_a_closed_reader_and_1_for_other_errors() {
+        let mut out = Vec::new();
+        assert_eq!(write_out(&mut out, "a\n"), ControlFlow::Continue(()));
+        assert_eq!(out, b"a\n");
+
+        let closed = ControlFlow::Break(ExitCode::SUCCESS);
+        let broken = io::ErrorKind::BrokenPipe;
+        assert_eq!(write_out(&mut Fails::Write(broken), "a\n"), closed);
+        assert_eq!(write_out(&mut Fails::Flush(broken), "a\n"), closed);
+        assert_eq!(
+            write_out(&mut Fails::Write(io::ErrorKind::PermissionDenied), "a\n"),
+            ControlFlow::Break(ExitCode::from(1))
+        );
     }
 }
