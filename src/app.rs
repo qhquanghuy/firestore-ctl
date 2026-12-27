@@ -14,6 +14,8 @@ use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
 pub enum Request {
     Get(DocPath),
     Query(Query),
+    // A resume is a scan, so it ignores the limit; the CLI cannot build one with a limit.
+    Resume { query: Query, after: DocPath },
     Aggregate(AggregateQuery),
     Collections(Option<DocPath>),
     Indexes(CollectionId),
@@ -69,6 +71,7 @@ pub struct Authorized(Cleared);
 enum Cleared {
     Get(DocPath),
     Query(Query),
+    Resume(Query, DocPath),
     Aggregate(AggregateQuery),
     Collections(Option<DocPath>),
     Indexes(CollectionId),
@@ -76,11 +79,13 @@ enum Cleared {
 }
 
 impl Authorized {
-    /// The query to read with [`scan`]: one without a limit.
+    /// The query to read with [`scan_from`] and the document to start after: a query without a
+    /// limit, or a resume.
     #[must_use]
-    pub fn scan(&self) -> Option<&Query> {
+    pub fn scan(&self) -> Option<(&Query, Option<&DocPath>)> {
         match &self.0 {
-            Cleared::Query(q) => q.limit.is_none().then_some(q),
+            Cleared::Query(q) => q.limit.is_none().then_some((q, None)),
+            Cleared::Resume(q, after) => Some((q, Some(after))),
             Cleared::Get(_)
             | Cleared::Aggregate(_)
             | Cleared::Collections(_)
@@ -99,6 +104,7 @@ pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
             .map_err(AppError::WritesDisabled),
         Request::Get(p) => Ok(Cleared::Get(p)),
         Request::Query(q) => Ok(Cleared::Query(q)),
+        Request::Resume { query, after } => Ok(Cleared::Resume(query, after)),
         Request::Aggregate(a) => Ok(Cleared::Aggregate(a)),
         Request::Collections(parent) => Ok(Cleared::Collections(parent)),
         Request::Indexes(c) => Ok(Cleared::Indexes(c)),
@@ -124,13 +130,7 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .ok_or(AppError::NotFound(p)),
         Cleared::Query(q) => {
             let docs = if q.limit.is_none() {
-                let mut docs = Vec::new();
-                let ControlFlow::Continue(()) = scan(fs, &q, Limit::PAGE, |page| {
-                    docs.extend(page);
-                    ControlFlow::<Infallible>::Continue(())
-                })
-                .await?;
-                docs
+                collect(fs, &q, None).await?
             } else {
                 fs.query(&q, None)
                     .await
@@ -141,6 +141,10 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
                 select: q.select,
             })
         }
+        Cleared::Resume(q, after) => Ok(Output::Documents {
+            docs: collect(fs, &q, Some(&after)).await?,
+            select: q.select,
+        }),
         Cleared::Aggregate(a) => fs
             .aggregate(&a)
             .await
@@ -157,6 +161,30 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .map(Output::Indexes)
             .map_err(AppError::Gateway),
     }
+}
+
+async fn collect<F: Firestore>(
+    fs: &F,
+    q: &Query,
+    start: Option<&DocPath>,
+) -> Result<Vec<Document>, AppError> {
+    let mut docs = Vec::new();
+    let ControlFlow::Continue(()) = scan_from(fs, q, start, Limit::PAGE, |page| {
+        docs.extend(page);
+        ControlFlow::<Infallible>::Continue(())
+    })
+    .await?;
+    Ok(docs)
+}
+
+pub async fn scan_from<F: Firestore, B>(
+    fs: &F,
+    q: &Query,
+    _start: Option<&DocPath>,
+    page_size: Limit,
+    on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
+) -> Result<ControlFlow<B>, AppError> {
+    scan(fs, q, page_size, on_page).await
 }
 
 /// Reads the result of `q` page by page, until the last page or until `on_page` breaks.

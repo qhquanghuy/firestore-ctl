@@ -2,12 +2,13 @@
 
 mod support;
 
+use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use firectl::app::{AppError, Context, Output, Request, authorize, run, scan};
+use firectl::app::{AppError, Context, Output, Request, authorize, run, scan, scan_from};
 use firectl::cli::Cli;
 use firectl::domain::{
     AggregateQuery, Aggregation, CallDeadline, CollectionPath, DbTarget, DeleteDoc, Direction,
@@ -464,6 +465,69 @@ async fn a_scan_reads_each_page_once_and_stops_when_the_reader_closes() {
             "fake: refused query call 2".to_owned()
         )))
     );
+}
+
+#[tokio::test]
+async fn a_resumed_scan_starts_after_the_given_document() {
+    let user = |i: usize| doc(&format!("users/u{i}"));
+    let five = || FakeFirestore::with_all((1..=5).map(user));
+    let two = Limit::from(NonZeroU32::new(2).unwrap());
+    let read = async |fs: &FakeFirestore, q: &Query, after: &str| {
+        let mut pages = Vec::new();
+        let end = scan_from(fs, q, Some(&path(after)), two, |page| {
+            pages.push(page);
+            ControlFlow::<Infallible>::Continue(())
+        })
+        .await;
+        (pages, end)
+    };
+    let all = users_query(vec![], vec![]);
+
+    for (after, expected, calls) in [
+        (
+            "users/u2",
+            vec![vec![user(3), user(4)], vec![user(5)]],
+            &["get", "query", "query"][..],
+        ),
+        ("users/u5", vec![], &["get", "query"]),
+    ] {
+        let fs = five();
+        let (pages, end) = read(&fs, &all, after).await;
+        assert_eq!(end, Ok(ControlFlow::Continue(())), "{after}");
+        assert_eq!(pages, expected, "{after}");
+        assert_eq!(fs.calls(), calls, "{after}");
+    }
+
+    let fs = five();
+    let (pages, end) = read(&fs, &all, "users/u9").await;
+    assert_eq!(end, Err(AppError::NotFound(path("users/u9"))));
+    assert_eq!(pages, Vec::<Vec<Document>>::new());
+    assert_eq!(fs.calls(), ["get"]);
+
+    let fs = five();
+    let (pages, end) = read(&fs, &users_query(vec![], vec![order("age")]), "users/u2").await;
+    assert!(
+        matches!(&end, Err(AppError::Input(m)) if m.contains("users/u2")),
+        "{end:?}"
+    );
+    assert_eq!(pages, Vec::<Vec<Document>>::new());
+    assert_eq!(fs.calls(), ["get"]);
+
+    let resume = || Request::Resume {
+        query: all.clone(),
+        after: path("users/u2"),
+    };
+    let r = exec(&ctx_read_only(), &five(), resume()).await;
+    assert_eq!(
+        r,
+        Ok(Output::Documents {
+            docs: vec![user(3), user(4), user(5)],
+            select: None
+        })
+    );
+
+    let authorized = authorize(&ctx_read_only(), resume()).unwrap();
+    assert_eq!(authorized.scan(), Some((&all, Some(&path("users/u2")))));
 }
 
 #[tokio::test]
