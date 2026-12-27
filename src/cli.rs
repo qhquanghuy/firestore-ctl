@@ -364,6 +364,7 @@ pub enum Cmd {
         /// No limit: read every document, one page at a time.
         #[arg(long)]
         all: bool,
+        /// Start after this document, e.g. the last `_path` a broken scan printed. Needs --all.
         // `requires` alone lets `--limit` through: clap drops a requirement that conflicts with a
         // present argument.
         #[arg(long, value_name = "DOC", requires = "all", conflicts_with = "limit")]
