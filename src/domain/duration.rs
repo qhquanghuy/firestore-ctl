@@ -37,8 +37,12 @@ impl Default for CallDeadline {
 impl FromStr for CallDeadline {
     type Err = DeadlineError;
 
-    fn from_str(_text: &str) -> Result<Self, DeadlineError> {
-        Ok(Self::default())
+    fn from_str(text: &str) -> Result<Self, DeadlineError> {
+        text.strip_suffix('s')
+            .and_then(|number| number.parse::<u64>().ok())
+            .and_then(NonZeroU64::new)
+            .map(Self::from_secs)
+            .ok_or_else(|| DeadlineError(text.to_owned()))
     }
 }
 
