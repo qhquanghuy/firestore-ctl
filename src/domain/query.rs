@@ -3,6 +3,7 @@ use std::num::NonZeroU32;
 
 use itertools::Itertools as _;
 
+use super::document::Document;
 use super::field::FieldPath;
 use super::ids::CollectionId;
 use super::nonempty::NonEmptyVec;
@@ -222,6 +223,33 @@ impl Query {
     }
 }
 
+/// Where a page starts: the order values and doc path of the last document read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cursor {
+    values: Vec<Value>,
+    last: DocPath,
+}
+
+impl Cursor {
+    #[must_use]
+    pub fn after(doc: &Document, _order: &[OrderBy]) -> Option<Self> {
+        Some(Self {
+            values: Vec::new(),
+            last: doc.path.clone(),
+        })
+    }
+
+    #[must_use]
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    #[must_use]
+    pub fn last(&self) -> &DocPath {
+        &self.last
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Aggregation {
     Count,
@@ -237,7 +265,12 @@ pub struct AggregateQuery {
 
 #[cfg(test)]
 mod tests {
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
     use super::*;
+    use crate::domain::{Fields, arb};
 
     fn field() -> FieldPath {
         "a".parse().unwrap()
@@ -342,5 +375,87 @@ mod tests {
             );
         }
         assert_eq!(scanned(&[], &["n"], None).scan_select(), None);
+    }
+
+    // One segment, so a key with dots or backticks stays one field.
+    fn key_path(key: &str) -> FieldPath {
+        FieldPath::from_segments([key.to_owned()]).unwrap()
+    }
+
+    fn ascending(paths: impl IntoIterator<Item = FieldPath>) -> Vec<OrderBy> {
+        paths
+            .into_iter()
+            .map(|field| OrderBy {
+                field,
+                direction: Direction::Asc,
+            })
+            .collect()
+    }
+
+    fn document_and_order() -> impl Strategy<Value = (Document, Vec<FieldPath>)> {
+        arb::document()
+            .prop_filter("a field with a name", |d| {
+                d.data.keys().any(|k| !k.is_empty())
+            })
+            .prop_flat_map(|d| {
+                let paths: Vec<FieldPath> = d
+                    .data
+                    .keys()
+                    .filter(|k| !k.is_empty())
+                    .map(|k| key_path(k))
+                    .chain([key_path("__name__")])
+                    .collect();
+                (Just(d), vec(select(paths), 1..=3))
+            })
+    }
+
+    proptest! {
+        #![proptest_config(arb::config())]
+
+        #[test]
+        fn cursor_holds_the_order_values_of_the_last_document(
+            (d, paths) in document_and_order(),
+        ) {
+            let cursor = Cursor::after(&d, &ascending(paths.clone()));
+            prop_assert!(cursor.is_some());
+            let cursor = cursor.unwrap();
+            prop_assert_eq!(cursor.last(), &d.path);
+            prop_assert_eq!(cursor.values().len(), paths.len());
+            for (path, value) in paths.iter().zip(cursor.values()) {
+                let stored = if is_document_name(path) {
+                    Value::Ref(d.path.clone())
+                } else {
+                    d.data[&path.segments()[0]].clone()
+                };
+                prop_assert!(arb::same(value, &stored), "{path}: {value:?} {stored:?}");
+            }
+            let absent = key_path(&format!("{}x", d.data.keys().join("")));
+            let more = ascending(paths.into_iter().chain([absent]));
+            prop_assert_eq!(Cursor::after(&d, &more), None);
+
+            let nested = Document {
+                path: "items/i1".parse().unwrap(),
+                data: Fields::from([
+                    ("n".to_owned(), Value::Int(7)),
+                    (
+                        "a".to_owned(),
+                        Value::Map(Fields::from([("b".to_owned(), Value::Int(1))])),
+                    ),
+                ]),
+                ..d
+            };
+            let after = |order: &[&str]| {
+                Cursor::after(&nested, &orders(order)).map(|c| c.values().to_vec())
+            };
+            prop_assert_eq!(
+                after(&["n", "a.b", "__name__"]),
+                Some(vec![
+                    Value::Int(7),
+                    Value::Int(1),
+                    Value::Ref(nested.path.clone()),
+                ])
+            );
+            prop_assert_eq!(after(&["n.b"]), None);
+        }
     }
 }

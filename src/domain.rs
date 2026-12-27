@@ -19,8 +19,8 @@ pub use index::{IndexAdvice, IndexField, IndexMode, IndexSpec, QueryScope, requi
 pub use nonempty::{EmptyError, NonEmptyVec};
 pub use path::{AnyPath, CollectionPath, DocPath, PathError};
 pub use query::{
-    AggregateQuery, Aggregation, Direction, Filter, FilterError, Limit, Op, OrderBy, Query, Scope,
-    is_document_name,
+    AggregateQuery, Aggregation, Cursor, Direction, Filter, FilterError, Limit, Op, OrderBy, Query,
+    Scope, is_document_name,
 };
 pub use value::{
     DocResourceName, Fields, GeoPoint, GeoPointError, ResourceNameError, Timestamp, UpdateTime,
