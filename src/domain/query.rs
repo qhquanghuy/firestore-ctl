@@ -131,9 +131,21 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Is `doc` one the query reads? A group reads every depth below its parent, as Firestore's
+    /// `all_descendants` does.
     #[must_use]
-    pub fn contains(&self, _doc: &DocPath) -> bool {
-        false
+    pub fn contains(&self, doc: &DocPath) -> bool {
+        match self {
+            Self::Collection(c) => doc.collection() == c,
+            Self::Group { parent, id } => {
+                let collection = doc.collection();
+                collection.id() == id
+                    && parent.as_ref().is_none_or(|parent| {
+                        std::iter::successors(collection.parent(), |d| d.collection().parent())
+                            .any(|ancestor| ancestor == parent)
+                    })
+            }
+        }
     }
 }
 
