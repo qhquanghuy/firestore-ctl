@@ -38,8 +38,11 @@ impl FromStr for CallDeadline {
     type Err = DeadlineError;
 
     fn from_str(text: &str) -> Result<Self, DeadlineError> {
-        text.strip_suffix('s')
-            .and_then(|number| number.parse::<u64>().ok())
+        let seconds = text.strip_suffix('s').map(|number| (number, 1));
+        let minutes = || text.strip_suffix('m').map(|number| (number, 60));
+        seconds
+            .or_else(minutes)
+            .and_then(|(number, unit)| number.parse::<u64>().ok()?.checked_mul(unit))
             .and_then(NonZeroU64::new)
             .map(Self::from_secs)
             .ok_or_else(|| DeadlineError(text.to_owned()))
