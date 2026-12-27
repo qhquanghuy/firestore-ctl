@@ -74,39 +74,94 @@ pub fn render(o: &Output, opts: &RenderOpts) -> String {
                 Shape::One(j) => j,
                 Shape::Many(js) => Json::Array(js),
             };
-            let text = match opts.layout {
-                Layout::Pretty => format!("{json:#}"),
-                Layout::Compact => json.to_string(),
-            };
-            line(&escape_json_controls(&text))
+            line(&json_text(&json, opts.layout))
         }
         Format::Jsonl => shape(o, opts.typing)
             .records()
             .into_iter()
-            .map(|j| line(&escape_json_controls(&j.to_string())))
+            .map(|j| line(&json_text(&j, Layout::Compact)))
             .collect(),
     }
 }
 
-/// [`render`] for documents that arrive page by page.
+/// [`render`] for documents that arrive page by page: the pages and the end, joined, are the same
+/// text. jsonl and json keep no document; a table needs every column before its first line.
 #[derive(Debug)]
-pub struct DocStream;
+pub struct DocStream {
+    opts: RenderOpts,
+    select: Option<Vec<FieldPath>>,
+    state: Streamed,
+}
+
+#[derive(Debug)]
+enum Streamed {
+    Table(Vec<Document>),
+    Json { opened: bool },
+    Jsonl,
+}
 
 impl DocStream {
     #[must_use]
-    pub fn new(_opts: RenderOpts, _select: Option<Vec<FieldPath>>) -> Self {
-        Self
+    pub fn new(opts: RenderOpts, select: Option<Vec<FieldPath>>) -> Self {
+        let state = match opts.format {
+            Format::Table => Streamed::Table(Vec::new()),
+            Format::Json => Streamed::Json { opened: false },
+            Format::Jsonl => Streamed::Jsonl,
+        };
+        Self {
+            opts,
+            select,
+            state,
+        }
     }
 
     #[must_use]
-    pub fn page(&mut self, _docs: &[Document]) -> String {
-        String::new()
+    pub fn page(&mut self, docs: &[Document]) -> String {
+        let (typing, layout) = (self.opts.typing, self.opts.layout);
+        let select = self.select.as_deref();
+        let records = docs.iter().map(|d| document_json(d, typing, select));
+        match &mut self.state {
+            Streamed::Table(kept) => {
+                kept.extend_from_slice(docs);
+                String::new()
+            }
+            Streamed::Jsonl => records
+                .map(|j| line(&json_text(&j, Layout::Compact)))
+                .collect(),
+            Streamed::Json { opened } => records.fold(String::new(), |mut out, j| {
+                out.push(if *opened { ',' } else { '[' });
+                *opened = true;
+                match layout {
+                    Layout::Pretty => {
+                        out.push_str("\n  ");
+                        out.push_str(&json_text(&j, layout).replace('\n', "\n  "));
+                    }
+                    Layout::Compact => out.push_str(&json_text(&j, layout)),
+                }
+                out
+            }),
+        }
     }
 
     #[must_use]
     pub fn end(self) -> String {
-        String::new()
+        match self.state {
+            Streamed::Table(docs) => table_text(&documents_grid(&docs)),
+            Streamed::Json { opened } => line(match (opened, self.opts.layout) {
+                (false, _) => "[]",
+                (true, Layout::Pretty) => "\n]",
+                (true, Layout::Compact) => "]",
+            }),
+            Streamed::Jsonl => String::new(),
+        }
     }
+}
+
+fn json_text(json: &Json, layout: Layout) -> String {
+    escape_json_controls(&match layout {
+        Layout::Pretty => format!("{json:#}"),
+        Layout::Compact => json.to_string(),
+    })
 }
 
 // serde_json escapes C0 but writes DEL and C1 raw. Outside strings the only raw control is the
