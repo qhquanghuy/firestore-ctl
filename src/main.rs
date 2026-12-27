@@ -9,7 +9,7 @@ use clap_complete::CompleteEnv;
 use firectl::app::{self, AppError, Context};
 use firectl::cli::{Cli, Cmd, truncation_note};
 use firectl::complete::{COMPLETE_VAR, registration_line, shells};
-use firectl::domain::{CallDeadline, DbTarget};
+use firectl::domain::DbTarget;
 use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
@@ -73,6 +73,12 @@ async fn run() -> ExitCode {
             .exit(),
         Err(message) => Cli::command().error(ErrorKind::InvalidValue, message).exit(),
     };
+    let deadline = match cli.conn.deadline(|name| std::env::var(name).ok()) {
+        Ok(deadline) => deadline,
+        Err(message) => Cli::command()
+            .error(ErrorKind::InvalidValue, message)
+            .exit(),
+    };
     let opts = cli.render_opts(io::stdout().is_terminal());
 
     let is_write = cli.cmd.is_write();
@@ -94,7 +100,7 @@ async fn run() -> ExitCode {
     let outcome = async {
         let request = cli.into_request(io::stdin().lock())?;
         let authorized = app::authorize(&ctx, request)?;
-        let fs = grpc::connect(&target, CallDeadline::default())
+        let fs = grpc::connect(&target, deadline)
             .await
             .map_err(AppError::Gateway)?;
         app::run(&fs, authorized).await
