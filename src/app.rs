@@ -177,20 +177,21 @@ async fn collect<F: Firestore>(
     Ok(docs)
 }
 
-pub async fn scan_from<F: Firestore, B>(
-    fs: &F,
-    q: &Query,
-    _start: Option<&DocPath>,
-    page_size: Limit,
-    on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
-) -> Result<ControlFlow<B>, AppError> {
-    scan(fs, q, page_size, on_page).await
-}
-
 /// Reads the result of `q` page by page, until the last page or until `on_page` breaks.
 pub async fn scan<F: Firestore, B>(
     fs: &F,
     q: &Query,
+    page_size: Limit,
+    on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
+) -> Result<ControlFlow<B>, AppError> {
+    scan_from(fs, q, None, page_size, on_page).await
+}
+
+/// [`scan`] that, given `start`, begins after that document as if it had ended a page.
+pub async fn scan_from<F: Firestore, B>(
+    fs: &F,
+    q: &Query,
+    start: Option<&DocPath>,
     page_size: Limit,
     mut on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
 ) -> Result<ControlFlow<B>, AppError> {
@@ -202,7 +203,23 @@ pub async fn scan<F: Firestore, B>(
     };
     // The fields to cut each document back to, when the order fields were fetched too.
     let selected = q.select.as_deref().filter(|_| page.select != q.select);
-    let mut after = None;
+    let mut after = match start {
+        Some(start) => {
+            // Read whole, so `--select` cannot hide its order fields.
+            let doc = fs
+                .get(start)
+                .await
+                .map_err(AppError::Gateway)?
+                .ok_or_else(|| AppError::NotFound(start.clone()))?;
+            let cursor = Cursor::after(&doc, &page.order).ok_or_else(|| {
+                AppError::Input(format!(
+                    "{start} lacks a field the scan orders by, so the query never returns it"
+                ))
+            })?;
+            Some(cursor)
+        }
+        None => None,
+    };
     loop {
         let docs = fs
             .query(&page, after.as_ref())
