@@ -55,6 +55,7 @@ Every command needs a project; the database defaults to `(default)`.
 | --- | --- | --- |
 | `--project <id>` | `FIRECTL_PROJECT` | none (required) |
 | `--database <id>` | `FIRECTL_DATABASE` | `(default)` |
+| `--timeout <duration>` | `FIRECTL_TIMEOUT` | `60s` |
 
 Flags win over environment variables.
 
@@ -234,15 +235,22 @@ firectl update users/u1 --set status=\"done\" --if-unchanged-since "$t"
 ### Limits
 
 `query` returns at most 100 documents unless `--limit N` or `--all`; when it stops at exactly
-100 by default, a note on stderr says there may be more (stdout is unchanged). Every call
-has a 60 second deadline.
+100 by default, a note on stderr says there may be more (stdout is unchanged).
+
+Each Firestore call has a deadline, 60 s by default; `--timeout 5m` or `FIRECTL_TIMEOUT=5m`
+changes it (whole seconds or minutes). A call past it fails with
+`call exceeded 60s; raise --timeout` and exit 1; the deadline always prints in seconds, so
+`--timeout 5m` says `call exceeded 300s`. A write that ran past its deadline may still have
+been applied; running it again is safe (a create then exits 4, a guarded write exits 5, an
+unguarded delete exits 3), or `get` the document to see. Getting a token and opening the
+channel keep fixed limits. There is no overall deadline: use `timeout 10m firectl ...`.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | ok |
-| 1 | other error (including a missing database or project) |
+| 1 | other error (including a missing database or project, or a call past its deadline) |
 | 2 | usage error (bad flag, path, filter, field op or `--data`) |
 | 3 | document not found |
 | 4 | already exists |
