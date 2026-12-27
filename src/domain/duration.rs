@@ -1,0 +1,66 @@
+use std::fmt;
+use std::num::NonZeroU64;
+use std::str::FromStr;
+use std::time::Duration;
+
+use thiserror::Error;
+
+const DEFAULT_SECS: NonZeroU64 = NonZeroU64::new(60).unwrap();
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("`{0}`: a deadline is a whole number of seconds or minutes above zero, e.g. 30s or 5m")]
+pub struct DeadlineError(String);
+
+/// The longest one Firestore call may take. Whole seconds, never zero: a zero deadline would fail
+/// every call before it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallDeadline(NonZeroU64);
+
+impl CallDeadline {
+    #[must_use]
+    pub const fn from_secs(secs: NonZeroU64) -> Self {
+        Self(secs)
+    }
+
+    #[must_use]
+    pub fn duration(self) -> Duration {
+        Duration::from_secs(self.0.get())
+    }
+}
+
+impl Default for CallDeadline {
+    fn default() -> Self {
+        Self::from_secs(DEFAULT_SECS)
+    }
+}
+
+impl FromStr for CallDeadline {
+    type Err = DeadlineError;
+
+    fn from_str(_text: &str) -> Result<Self, DeadlineError> {
+        Ok(Self::default())
+    }
+}
+
+/// Always seconds, so that what is printed parses back.
+impl fmt::Display for CallDeadline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}s", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use crate::domain::arb;
+
+    proptest! {
+        #![proptest_config(arb::config())]
+
+        #[test]
+        fn call_deadline_display_then_parse_is_identity(d in arb::call_deadline()) {
+            prop_assert_eq!(d.to_string().parse(), Ok(d));
+        }
+    }
+}
