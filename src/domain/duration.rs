@@ -42,6 +42,8 @@ impl FromStr for CallDeadline {
         let minutes = || text.strip_suffix('m').map(|number| (number, 60));
         seconds
             .or_else(minutes)
+            // `u64::from_str` would accept a leading `+`.
+            .filter(|(number, _)| number.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|(number, unit)| number.parse::<u64>().ok()?.checked_mul(unit))
             .and_then(NonZeroU64::new)
             .map(Self::from_secs)
