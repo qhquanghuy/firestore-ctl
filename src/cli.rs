@@ -364,6 +364,8 @@ pub enum Cmd {
         /// No limit: read every document, one page at a time.
         #[arg(long)]
         all: bool,
+        #[arg(long, value_name = "DOC", requires = "all")]
+        start_after: Option<DocPath>,
         /// Skip this many documents.
         #[arg(long, value_name = "N", default_value_t = 0)]
         offset: u32,
@@ -637,6 +639,7 @@ impl Cli {
                 order_by,
                 limit,
                 all,
+                start_after: _,
                 offset,
                 select,
                 page_size: _,
@@ -775,6 +778,54 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["firectl", "query", "u", "--all", "--limit", "5"]).is_err());
         assert!(Cli::try_parse_from(["firectl", "query", "u", "--limit", "0"]).is_err());
+    }
+
+    #[test]
+    fn start_after_needs_all_and_a_document_the_query_reads() {
+        for (args, after) in [
+            (&["query", "users", "--all"][..], "users/u3"),
+            (
+                &["query", "--group", "orders", "--all"],
+                "shops/s1/orders/o1",
+            ),
+        ] {
+            assert_eq!(
+                request(&[args, &["--start-after", after]].concat()),
+                Ok(Request::Resume {
+                    query: query_of(args),
+                    after: after.parse().unwrap()
+                })
+            );
+        }
+        for (args, after) in [
+            (
+                &["query", "shops/s1", "--group", "orders", "--all"][..],
+                "shops/s2/orders/o1",
+            ),
+            (&["query", "users", "--all"], "orders/o1"),
+        ] {
+            let got = request(&[args, &["--start-after", after]].concat());
+            let refused = format!("--start-after {after}");
+            assert!(
+                matches!(&got, Err(AppError::Input(m)) if m.contains(&refused)),
+                "{got:?}"
+            );
+        }
+        for args in [
+            &["query", "users", "--start-after", "users/u3"][..],
+            &[
+                "query",
+                "users",
+                "--limit",
+                "5",
+                "--start-after",
+                "users/u3",
+            ],
+            &["query", "users", "--all", "--start-after", "users"],
+        ] {
+            let parsed = Cli::try_parse_from(["firectl"].into_iter().chain(args.iter().copied()));
+            assert!(parsed.is_err(), "{args:?}");
+        }
     }
 
     #[test]
