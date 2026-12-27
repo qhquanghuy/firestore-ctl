@@ -1,3 +1,6 @@
+use std::error::Error as _;
+
+use gcloud_sdk::RequestTimeoutElapsed;
 use gcloud_sdk::tonic::{Code, Status};
 
 use crate::domain::{CallDeadline, DocPath, Write};
@@ -25,10 +28,9 @@ pub(super) fn map_status(
         }
         (Code::Unauthenticated, _) => GatewayError::Auth(format!("unauthenticated: {message}")),
         (Code::PermissionDenied, _) => GatewayError::PermissionDenied(message.to_owned()),
-        (Code::DeadlineExceeded, _) => GatewayError::Other(format!(
-            "Firestore call timed out after {}s ({message})",
-            deadline.duration().as_secs()
-        )),
+        (Code::DeadlineExceeded, _) if ran_out_of_the_deadline(s) => {
+            GatewayError::Timeout(deadline)
+        }
         // The auth middleware fails a call before it is sent when it cannot get a token;
         // tonic reports that as `Unknown` with the middleware's message.
         (Code::Unknown, _) if message.contains("credentials error") => {
@@ -36,6 +38,15 @@ pub(super) fn map_status(
         }
         (code, _) => GatewayError::Other(format!("Firestore returned {code:?}: {message}")),
     }
+}
+
+/// Only the client's own limit is the call deadline. A `DEADLINE_EXCEEDED` that Firestore sends on
+/// a limit of its own keeps the server's message: raising `--timeout` cannot help there.
+fn ran_out_of_the_deadline(s: &Status) -> bool {
+    matches!(
+        s.source().and_then(|e| e.downcast_ref()),
+        Some(RequestTimeoutElapsed::Total(_))
+    )
 }
 
 /// A guarded write needs the document to exist with the guarded update time, and Firestore reports a
@@ -73,6 +84,8 @@ fn first_https_url(message: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use gcloud_sdk::RequestTimeoutElapsed;
+
     use super::*;
     use crate::grpc::test_util::doc;
 
@@ -195,10 +208,14 @@ mod tests {
 
     #[test]
     fn deadline_exceeded_says_the_call_timed_out() {
-        let s = Status::deadline_exceeded("total request timeout of 60s elapsed");
+        let deadline: CallDeadline = "5s".parse().unwrap();
+        let ours = Status::from(RequestTimeoutElapsed::Total(deadline.duration()));
+        let error = map_status(&ours, None, deadline);
+        assert_eq!(error, GatewayError::Timeout(deadline));
+        assert_eq!(error.to_string(), "call exceeded 5s; raise --timeout");
         assert!(matches!(
-            map_status(&s, None, CallDeadline::default()),
-            GatewayError::Other(m) if m.contains("timed out after 60s")
+            map_status(&Status::deadline_exceeded("server limit"), None, deadline),
+            GatewayError::Other(m) if m.contains("server limit") && !m.contains("raise --timeout")
         ));
     }
 
