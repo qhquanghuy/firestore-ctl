@@ -1,6 +1,6 @@
 #![expect(clippy::print_stderr, reason = "main is the only place that prints")]
 
-use std::io::{self, IsTerminal as _, Write as _};
+use std::io::{self, IsTerminal as _};
 use std::ops::ControlFlow;
 use std::process::ExitCode;
 
@@ -16,23 +16,23 @@ use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
 use firectl::render::{render, render_error};
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "emit calls it in the next commit")
-)]
-fn write_out(_out: &mut impl io::Write, _text: &str) -> ControlFlow<ExitCode> {
-    ControlFlow::Continue(())
-}
-
-/// A closed pipe (`| head`) means the reader went away, which is not an error worth reporting.
-fn emit(text: &str) -> ExitCode {
-    match io::stdout().write_all(text.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+/// Flushed, because stdout is line-buffered even in a pipe. A closed pipe (`| head`) means the
+/// reader went away, which is not an error worth reporting.
+fn write_out(out: &mut impl io::Write, text: &str) -> ControlFlow<ExitCode> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ControlFlow::Break(ExitCode::SUCCESS),
         Err(e) => {
             eprintln!("cannot write output: {e}");
-            ExitCode::from(1)
+            ControlFlow::Break(ExitCode::from(1))
         }
+    }
+}
+
+fn emit(text: &str) -> ExitCode {
+    match write_out(&mut io::stdout().lock(), text) {
+        ControlFlow::Continue(()) => ExitCode::SUCCESS,
+        ControlFlow::Break(code) => code,
     }
 }
 
