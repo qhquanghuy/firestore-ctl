@@ -1,4 +1,7 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+
+use itertools::Itertools as _;
 
 use super::field::FieldPath;
 use super::ids::CollectionId;
@@ -158,15 +161,64 @@ pub fn is_document_name(f: &FieldPath) -> bool {
     f.segments() == ["__name__"]
 }
 
+fn is_inequality(op: Op) -> bool {
+    match op {
+        Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Ne | Op::NotIn => true,
+        Op::Eq | Op::In | Op::ArrayContains | Op::ArrayContainsAny => false,
+    }
+}
+
 impl Query {
+    /// Firestore's implicit order made explicit, as the official SDKs normalise it. The document
+    /// name, which ends it, is left to the adapter.
     #[must_use]
     pub fn scan_order(&self) -> Vec<OrderBy> {
-        self.order.clone()
+        let direction = self.order.last().map_or(Direction::Asc, |o| o.direction);
+        let implicit = self
+            .filters
+            .iter()
+            .filter(|f| is_inequality(f.op()))
+            .map(Filter::field)
+            .filter(|&field| {
+                !is_document_name(field) && self.order.iter().all(|o| o.field != *field)
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|field| OrderBy {
+                field: field.clone(),
+                direction,
+            });
+        self.order.iter().cloned().chain(implicit).collect()
     }
 
+    /// The projection a scan sends: it also fetches the fields the cursor is read from. Firestore
+    /// refuses overlapping paths, so only the shortest of a nest stays.
     #[must_use]
     pub fn scan_select(&self) -> Option<Vec<FieldPath>> {
-        self.select.clone()
+        let selected = self.select.as_ref()?;
+        let order = self.scan_order();
+        let all: Vec<&FieldPath> = selected
+            .iter()
+            .chain(
+                order
+                    .iter()
+                    .map(|o| &o.field)
+                    .filter(|field| !is_document_name(field)),
+            )
+            .collect();
+        Some(
+            all.iter()
+                .copied()
+                .filter(|path| {
+                    !all.iter().any(|other| {
+                        other.segments().len() < path.segments().len()
+                            && path.segments().starts_with(other.segments())
+                    })
+                })
+                .unique()
+                .cloned()
+                .collect(),
+        )
     }
 }
 
