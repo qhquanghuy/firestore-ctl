@@ -234,10 +234,32 @@ fn value_at<'a>(fields: &'a Fields, path: &FieldPath) -> Option<&'a Value> {
     })
 }
 
+fn insert_at(fields: &mut Fields, segments: &[String], value: &Value) {
+    match segments {
+        [] => {}
+        [last] => {
+            fields.insert(last.clone(), value.clone());
+        }
+        [head, rest @ ..] => {
+            let child = fields
+                .entry(head.clone())
+                .or_insert_with(|| Value::Map(Fields::new()));
+            if let Value::Map(m) = child {
+                insert_at(m, rest, value);
+            }
+        }
+    }
+}
+
 /// The client-side copy of a Firestore projection.
 #[must_use]
-pub fn project(fields: &Fields, _paths: &[FieldPath]) -> Fields {
-    fields.clone()
+pub fn project(fields: &Fields, paths: &[FieldPath]) -> Fields {
+    paths.iter().fold(Fields::new(), |mut kept, path| {
+        if let Some(value) = value_at(fields, path) {
+            insert_at(&mut kept, path.segments(), value);
+        }
+        kept
+    })
 }
 
 /// Where a page starts: the order values and doc path of the last document read.
