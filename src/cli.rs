@@ -364,7 +364,9 @@ pub enum Cmd {
         /// No limit: read every document, one page at a time.
         #[arg(long)]
         all: bool,
-        #[arg(long, value_name = "DOC", requires = "all")]
+        // `requires` alone lets `--limit` through: clap drops a requirement that conflicts with a
+        // present argument.
+        #[arg(long, value_name = "DOC", requires = "all", conflicts_with = "limit")]
         start_after: Option<DocPath>,
         /// Skip this many documents.
         #[arg(long, value_name = "N", default_value_t = 0)]
@@ -639,19 +641,28 @@ impl Cli {
                 order_by,
                 limit,
                 all,
-                start_after: _,
+                start_after,
                 offset,
                 select,
                 page_size: _,
-            } => query(selection).map(|q| {
-                Request::Query(Query {
+            } => {
+                let q = Query {
                     order: order_by,
                     limit: (!all).then(|| Limit::from(limit.unwrap_or(DEFAULT_LIMIT))),
                     offset,
                     select: select.map(|FieldList(fields)| fields),
-                    ..q
-                })
-            }),
+                    ..query(selection)?
+                };
+                match start_after {
+                    Some(after) if q.scope.contains(&after) => {
+                        Ok(Request::Resume { query: q, after })
+                    }
+                    Some(after) => Err(AppError::Input(format!(
+                        "--start-after {after} is not a document this query reads"
+                    ))),
+                    None => Ok(Request::Query(q)),
+                }
+            }
             Cmd::Count {
                 selection,
                 sum,
