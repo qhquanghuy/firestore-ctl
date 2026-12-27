@@ -477,6 +477,21 @@ fn read_from_an_unreachable_endpoint_exits_1() {
 }
 
 #[test]
+fn an_invalid_timeout_is_a_usage_error() {
+    firectl()
+        .args(["--project", "p", "--timeout", "0s", "get", "users/u1"])
+        .assert()
+        .code(2)
+        .stderr(contains("--timeout"));
+    firectl()
+        .env("FIRECTL_TIMEOUT", "1h")
+        .args(["--project", "p", "get", "users/u1"])
+        .assert()
+        .code(2)
+        .stderr(contains("FIRECTL_TIMEOUT"));
+}
+
+#[test]
 fn overlapping_update_paths_are_a_usage_error() {
     firectl()
         .env("FIRECTL_WRITABLE", "p/d")
