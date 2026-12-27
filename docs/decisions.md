@@ -98,6 +98,24 @@ Terms: see `glossary.md`.
   - A hidden `query --page-size N` (needs `--all`) lets the tests make several pages. It is in no `--help`
     and may change.
   - Replaced: one call for the whole result, held in memory, under one deadline.
+- **`query --all --start-after <doc>` resumes a scan (#7).**
+  - The scan starts after that document as if it had ended a page. firectl reads the document once (one more
+    call, with its own deadline) and takes the cursor from its values of the scan order. So `--order-by`,
+    inequality filters and collection groups resume exactly where the order says.
+  - The document must be one the query reads: in its collection, or in its collection group (below the given
+    document, at any depth). Otherwise the command is a usage error (exit 2) before connecting. It need not
+    match the filters: only its position counts.
+  - A document that no longer exists exits 3 (document not found). A document that lacks a field the scan
+    orders by is never in the result, so it is a usage error (exit 2).
+  - If the document changed since the scan printed it, the resume starts from its current values, so
+    documents can be skipped or repeated. Pages are separate reads anyway.
+  - `--offset N` skips N documents after it.
+  - `--start-after` needs `--all`. A resume is a scan, so it never has a limit; the CLI cannot build one with
+    a limit.
+  - Ruled out:
+    - Resuming without the read when the order is the document name alone. It would let a deleted document
+      resume, at the cost of a second rule.
+    - Printing a cursor token for resuming. It would be a new output record that scripts must keep.
 - **Output format.**
   - jsonl is the default, on a terminal and in a pipe: one compact JSON value per line (a document, a
     collection id, an index, a count, a write result). Humans and agents see the same text; it greps, feeds
