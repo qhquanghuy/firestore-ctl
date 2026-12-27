@@ -169,8 +169,8 @@ impl ConnArgs {
         Ok(project.map(|project| DbTarget { project, database }))
     }
 
-    pub fn deadline(&self, _env: impl Fn(&str) -> Option<String>) -> Result<CallDeadline, String> {
-        Ok(CallDeadline::default())
+    pub fn deadline(&self, env: impl Fn(&str) -> Option<String>) -> Result<CallDeadline, String> {
+        resolve(self.timeout.as_ref(), "FIRECTL_TIMEOUT", &env).map(Option::unwrap_or_default)
     }
 }
 
