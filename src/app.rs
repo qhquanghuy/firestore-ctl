@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::domain::{
     AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldPath,
-    IndexAdvice, Limit, Query, Write, required_index,
+    IndexAdvice, Limit, Query, Write, project, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -168,9 +168,12 @@ pub async fn scan<F: Firestore, B>(
 ) -> Result<ControlFlow<B>, AppError> {
     let mut page = Query {
         order: q.scan_order(),
+        select: q.scan_select(),
         limit: Some(page_size),
         ..q.clone()
     };
+    // The fields to cut each document back to, when the order fields were fetched too.
+    let selected = q.select.as_deref().filter(|_| page.select != q.select);
     let mut after = None;
     loop {
         let docs = fs
@@ -187,6 +190,16 @@ pub async fn scan<F: Firestore, B>(
                 )))
             })
         });
+        let docs: Vec<Document> = match selected {
+            Some(fields) => docs
+                .into_iter()
+                .map(|d| Document {
+                    data: project(&d.data, fields),
+                    ..d
+                })
+                .collect(),
+            None => docs,
+        };
         if !docs.is_empty()
             && let ControlFlow::Break(stop) = on_page(docs)
         {
