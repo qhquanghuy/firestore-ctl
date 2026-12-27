@@ -18,6 +18,7 @@ fn firectl() -> Command {
         .env_remove("FIRECTL_COMPLETE")
         .env_remove("FIRECTL_PROJECT")
         .env_remove("FIRECTL_DATABASE")
+        .env_remove("FIRECTL_TIMEOUT")
         .env_remove("FIRECTL_WRITABLE");
     cmd
 }
@@ -69,6 +70,22 @@ fn no_subcommand_help_mentions_writable() {
             .success()
             .stdout(contains("FIRECTL_WRITABLE").not());
     }
+}
+
+#[test]
+fn help_documents_the_call_deadline() {
+    firectl().arg("--help").assert().success().stdout(
+        contains("--timeout <DURATION>")
+            .and(contains(
+                "FIRECTL_TIMEOUT    default for --timeout (otherwise 60s)",
+            ))
+            .and(contains("a call past its deadline")),
+    );
+    firectl()
+        .args(["query", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("--timeout <DURATION>"));
 }
 
 #[test]
@@ -473,6 +490,38 @@ fn read_from_an_unreachable_endpoint_exits_1() {
         .assert()
         .code(1)
         .stderr(contains("cannot connect to Firestore"));
+}
+
+#[test]
+fn a_call_past_its_deadline_exits_1_with_its_own_message() {
+    // The kernel completes the handshake of a listener nobody accepts from, so the channel
+    // opens and no answer ever comes.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    firectl()
+        .env(
+            "FIRESTORE_EMULATOR_HOST",
+            silent.local_addr().unwrap().to_string(),
+        )
+        .timeout(std::time::Duration::from_secs(10))
+        .args(["--project", "p", "--timeout", "1s", "get", "users/u1"])
+        .assert()
+        .code(1)
+        .stderr("call exceeded 1s; raise --timeout\n");
+}
+
+#[test]
+fn an_invalid_timeout_is_a_usage_error() {
+    firectl()
+        .args(["--project", "p", "--timeout", "0s", "get", "users/u1"])
+        .assert()
+        .code(2)
+        .stderr(contains("--timeout"));
+    firectl()
+        .env("FIRECTL_TIMEOUT", "1h")
+        .args(["--project", "p", "get", "users/u1"])
+        .assert()
+        .code(2)
+        .stderr(contains("FIRECTL_TIMEOUT"));
 }
 
 #[test]

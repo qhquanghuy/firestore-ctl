@@ -73,6 +73,12 @@ async fn run() -> ExitCode {
             .exit(),
         Err(message) => Cli::command().error(ErrorKind::InvalidValue, message).exit(),
     };
+    let deadline = match cli.conn.deadline(|name| std::env::var(name).ok()) {
+        Ok(deadline) => deadline,
+        Err(message) => Cli::command()
+            .error(ErrorKind::InvalidValue, message)
+            .exit(),
+    };
     let opts = cli.render_opts(io::stdout().is_terminal());
 
     let is_write = cli.cmd.is_write();
@@ -94,7 +100,9 @@ async fn run() -> ExitCode {
     let outcome = async {
         let request = cli.into_request(io::stdin().lock())?;
         let authorized = app::authorize(&ctx, request)?;
-        let fs = grpc::connect(&target).await.map_err(AppError::Gateway)?;
+        let fs = grpc::connect(&target, deadline)
+            .await
+            .map_err(AppError::Gateway)?;
         app::run(&fs, authorized).await
     }
     .await;

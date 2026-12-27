@@ -8,9 +8,9 @@ use clap::Parser as _;
 use firectl::app::{AppError, Context, Output, Request, authorize, run};
 use firectl::cli::Cli;
 use firectl::domain::{
-    AggregateQuery, Aggregation, CollectionPath, DbTarget, DeleteDoc, Direction, DocPath, Document,
-    FieldOp, Fields, Filter, Guard, IndexAdvice, NonEmptyVec, Op, OrderBy, Query, Scope, SetDoc,
-    SetMode, UpdateDoc, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, CollectionPath, DbTarget, DeleteDoc, Direction,
+    DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, NonEmptyVec, Op, OrderBy,
+    Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
 };
 use firectl::exit::{exit_code, exit_code_value};
 use firectl::policy::{PolicyError, WriteDenied, WritePolicy};
@@ -522,6 +522,7 @@ fn exit_codes() {
         }),
         7
     );
+    assert_eq!(gw(GatewayError::Timeout(CallDeadline::default())), 1);
     assert_eq!(gw(GatewayError::Other("x".into())), 1);
     assert_eq!(exit_code_value(&AppError::Input("x".into())), 2);
     assert_eq!(

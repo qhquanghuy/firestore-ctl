@@ -1,6 +1,7 @@
 #[cfg(test)]
 pub(crate) mod arb;
 pub mod document;
+pub mod duration;
 pub mod field;
 pub mod ids;
 pub mod index;
@@ -11,6 +12,7 @@ pub mod value;
 pub mod write;
 
 pub use document::Document;
+pub use duration::{CallDeadline, DeadlineError};
 pub use field::{FieldPath, FieldPathError};
 pub use ids::{CollectionId, DatabaseId, DbTarget, DocId, IdError, ProjectId};
 pub use index::{IndexAdvice, IndexField, IndexMode, IndexSpec, QueryScope, required_index};

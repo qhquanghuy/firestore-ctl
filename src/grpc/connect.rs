@@ -19,14 +19,12 @@ use gcloud_sdk::{
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::domain::DbTarget;
+use crate::domain::{CallDeadline, DbTarget};
 use crate::port::GatewayError;
 
 const GOOGLE_URL: &str = "https://firestore.googleapis.com";
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const CHANNEL_TIMEOUT: Duration = Duration::from_secs(5);
-/// Covers a whole stream, start to last message.
-pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ROUTING_HEADER: &str = "x-goog-request-params";
 
 /// Names the database every request belongs to, so a named one is never replaced by `(default)`.
@@ -312,11 +310,12 @@ async fn google_headers() -> Result<GoogleAuthHeaders, GatewayError> {
 }
 
 /// Every request carries `google-cloud-resource-prefix: projects/P/databases/D`, and no call
-/// (stream included) may take longer than [`CALL_TIMEOUT`]. Opening takes at most 15 seconds:
+/// (stream included) may take longer than `deadline`. Opening takes at most 15 seconds:
 /// the credential source gets ten, the channel five.
 pub(super) async fn open(
     t: &DbTarget,
     endpoint: &Endpoint,
+    deadline: CallDeadline,
 ) -> Result<GoogleApi<FirestoreClient<GoogleAuthMiddleware>>, GatewayError> {
     let (url, auth) = match endpoint {
         Endpoint::Emulator(url) => (
@@ -333,7 +332,7 @@ pub(super) async fn open(
     )
     .await
     .map_err(|_elapsed| other(format!("timed out connecting to Firestore at {url}")))?
-    .map(|api| api.with_request_timeouts(RequestTimeouts::new().with_total(CALL_TIMEOUT)))
+    .map(|api| api.with_request_timeouts(RequestTimeouts::new().with_total(deadline.duration())))
     .map_err(|e| {
         let detail = if let ErrorKind::GrpcStatus(transport) = e.kind() {
             error_chain(transport)

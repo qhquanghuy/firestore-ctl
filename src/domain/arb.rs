@@ -1,5 +1,6 @@
 // Generators produce only legal domain values: every id, path and timestamp goes through the
 // type's own constructor or parser, so a failing property is a bug in the code, not the generator.
+use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 
 use proptest::collection::vec;
@@ -8,8 +9,8 @@ use proptest::prelude::*;
 use proptest::sample::select;
 
 use super::{
-    CollectionId, CollectionPath, DbTarget, DocId, DocPath, DocResourceName, Document, FieldPath,
-    Fields, GeoPoint, Timestamp, UpdateTime, Value,
+    CallDeadline, CollectionId, CollectionPath, DbTarget, DocId, DocPath, DocResourceName,
+    Document, FieldPath, Fields, GeoPoint, Timestamp, UpdateTime, Value,
 };
 
 // No persistence: the nix build drops `proptest-regressions/`, so a replay file would only hide
@@ -364,6 +365,16 @@ pub(crate) fn document() -> impl Strategy<Value = Document> {
         update_time,
         data,
     })
+}
+
+// Under a minute, whole minutes, and more seconds than a `u32` holds.
+pub(crate) fn call_deadline() -> impl Strategy<Value = CallDeadline> {
+    prop_oneof![
+        1..60_u64,
+        (1..=10_000_u64).prop_map(|minutes| minutes * 60),
+        u64::from(u32::MAX) + 1..=u64::MAX,
+    ]
+    .prop_map(|secs| CallDeadline::from_secs(NonZeroU64::new(secs).unwrap()))
 }
 
 #[cfg(test)]
@@ -781,6 +792,17 @@ mod tests {
             docs.iter()
                 .all(|d| d.data.values().all(|v| map_depth(v) <= 2))
         );
+    }
+
+    #[test]
+    fn call_deadline_generator_reaches_every_class() {
+        let secs: Vec<u64> = sample(&call_deadline())
+            .into_iter()
+            .map(|d| d.duration().as_secs())
+            .collect();
+        reaches(&secs, "under a minute", |s| *s < 60);
+        reaches(&secs, "whole minutes", |s| s % 60 == 0);
+        reaches(&secs, "beyond u32 seconds", |s| *s > u64::from(u32::MAX));
     }
 
     #[test]

@@ -18,23 +18,29 @@ use gcloud_sdk::google::firestore::v1::firestore_client::FirestoreClient;
 use gcloud_sdk::tonic::{Request, Status, Streaming};
 use gcloud_sdk::{GoogleApi, GoogleAuthMiddleware};
 
-use crate::domain::{AggregateQuery, CollectionId, DbTarget, DocPath, Document, Query, Write};
+use crate::domain::{
+    AggregateQuery, CallDeadline, CollectionId, DbTarget, DocPath, Document, Query, Write,
+};
 use crate::policy::WriteAccess;
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
 
 use self::errors::{map_status, write_error};
 
-pub async fn connect(t: &DbTarget) -> Result<GrpcFirestore, GatewayError> {
+pub async fn connect(t: &DbTarget, deadline: CallDeadline) -> Result<GrpcFirestore, GatewayError> {
     let endpoint = connect::endpoint(|name| std::env::var(name).ok());
-    connect::open(t, &endpoint).await.map(|data| GrpcFirestore {
-        target: t.clone(),
-        data,
-    })
+    connect::open(t, &endpoint, deadline)
+        .await
+        .map(|data| GrpcFirestore {
+            target: t.clone(),
+            data,
+            deadline,
+        })
 }
 
 pub struct GrpcFirestore {
     target: DbTarget,
     data: GoogleApi<FirestoreClient<GoogleAuthMiddleware>>,
+    deadline: CallDeadline,
 }
 
 impl fmt::Debug for GrpcFirestore {
@@ -51,10 +57,6 @@ async fn drain<M>(mut stream: Streaming<M>) -> Result<Vec<M>, Status> {
         messages.push(message);
     }
     Ok(messages)
-}
-
-fn read_error(s: &Status) -> GatewayError {
-    map_status(s, None)
 }
 
 async fn collect_pages<T, Fut>(fetch: impl Fn(String) -> Fut) -> Result<Vec<T>, GatewayError>
@@ -81,6 +83,10 @@ impl GrpcFirestore {
     fn admin(&self) -> FirestoreAdminClient<GoogleAuthMiddleware> {
         self.data.get_with(FirestoreAdminClient::new)
     }
+
+    fn read_error(&self, s: &Status) -> GatewayError {
+        map_status(s, None, self.deadline)
+    }
 }
 
 impl Firestore for GrpcFirestore {
@@ -97,11 +103,11 @@ impl Firestore for GrpcFirestore {
             .get()
             .batch_get_documents(self.by_database(request))
             .await
-            .map_err(|s| read_error(&s))?
+            .map_err(|s| self.read_error(&s))?
             .into_inner();
         drain(responses)
             .await
-            .map_err(|s| read_error(&s))?
+            .map_err(|s| self.read_error(&s))?
             .into_iter()
             .find_map(|r| match r.result {
                 Some(BatchResult::Found(d)) => Some(from_proto::document(d, &self.target)),
@@ -122,11 +128,11 @@ impl Firestore for GrpcFirestore {
             .get()
             .run_query(connect::routed(request, "parent", &parent))
             .await
-            .map_err(|s| read_error(&s))?
+            .map_err(|s| self.read_error(&s))?
             .into_inner();
         drain(responses)
             .await
-            .map_err(|s| read_error(&s))?
+            .map_err(|s| self.read_error(&s))?
             .into_iter()
             .filter_map(|r| r.document)
             .map(|d| from_proto::document(d, &self.target))
@@ -147,11 +153,11 @@ impl Firestore for GrpcFirestore {
             .get()
             .run_aggregation_query(connect::routed(request, "parent", &parent))
             .await
-            .map_err(|s| read_error(&s))?
+            .map_err(|s| self.read_error(&s))?
             .into_inner();
         let result = drain(responses)
             .await
-            .map_err(|s| read_error(&s))?
+            .map_err(|s| self.read_error(&s))?
             .into_iter()
             .find_map(|r| r.result)
             .ok_or_else(|| {
@@ -192,7 +198,7 @@ impl Firestore for GrpcFirestore {
                 .get()
                 .list_collection_ids(connect::routed(request, "parent", parent))
                 .await
-                .map_err(|s| read_error(&s))?
+                .map_err(|s| self.read_error(&s))?
                 .into_inner();
             Ok((page.collection_ids, page.next_page_token))
         })
@@ -217,7 +223,7 @@ impl Firestore for GrpcFirestore {
                 .admin()
                 .list_indexes(connect::routed(request, "parent", parent))
                 .await
-                .map_err(|s| read_error(&s))?
+                .map_err(|s| self.read_error(&s))?
                 .into_inner();
             Ok((page.indexes, page.next_page_token))
         })
@@ -248,7 +254,7 @@ impl Firestore for GrpcFirestore {
             .get()
             .commit(self.by_database(request))
             .await
-            .map_err(|s| write_error(&s, w))?
+            .map_err(|s| write_error(&s, w, self.deadline))?
             .into_inner();
         match w {
             Write::Delete(_) => Ok(Written::Deleted),
@@ -299,10 +305,14 @@ mod tests {
         let endpoint =
             connect::Endpoint::Emulator(format!("http://{}", listener.local_addr().unwrap()));
         let connected = target("p", "d");
-        let data = connect::open(&connected, &endpoint).await.unwrap();
+        let deadline = CallDeadline::default();
+        let data = connect::open(&connected, &endpoint, deadline)
+            .await
+            .unwrap();
         let fs = GrpcFirestore {
             target: connected,
             data,
+            deadline,
         };
 
         let elsewhere = target("p", "other");
