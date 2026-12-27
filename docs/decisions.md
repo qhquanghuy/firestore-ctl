@@ -198,14 +198,14 @@ Terms: see `glossary.md`.
     as `"NaN"` and does not keep its sign or payload; every other double, and geo coordinates, compare by
     bits. The protobuf properties use `arb::same_bits`, since protobuf keeps the payload. Production
     `PartialEq` is unchanged.
-- **The check gate is ShipIt, not a script of our own.** `shipit check` (in the dev shell) runs
-  `.config/shipit.toml`'s checks (fmt, clippy, nextest) on a clean commit, counts changed files against the cap
-  (60), and writes a receipt keyed by the commit's tree. The pre-push hook (`shipit init --hook-only` in a new
+- **The check gate is ShipIt, set up privately, not a script of our own.** `shipit check` runs the
+  checks of the private setup (fmt, clippy, nextest) on a clean commit, counts changed files against the cap
+  (60), and writes a receipt keyed by the commit's tree. The pre-push hook (`shipit init --private` in a new
   clone) asks for a receipt only on `slice/*` branches; every other branch pushes as before. CI is one `gate` job:
-  ShipIt's recheck (trusts no receipt) runs the same commands, then the coverage steps read that run, so no CI
+  it runs the same commands as plain steps (no ShipIt, no receipt), then the coverage steps read that run, so no CI
   job repeats a check. The Nix packaging (`nix flake check`, `.#static`) is built only by the release workflow.
-  - The cap and checks change only through the committed setup file, and a change to it (or to the files it
-    lists: `flake.nix`, `flake.lock`, `clippy.toml`, `rustfmt.toml`) must be a pull request of its own, merged by
-    the owner. `Cargo.toml` is not listed, although its `[lints]` table drives clippy: dependency bumps would
-    otherwise all be setup changes. A lint change there is read in review.
-  - The action is pinned to the same ShipIt commit as `flake.lock`; bump both together.
+  - Private: `shipit init --private` writes it to `.git/shipit/setup.toml`, never committed. The committed
+    0.1.0 setup needed a chain of upgrade pull requests and pin moves for each ShipIt release. The cost: CI does not recheck the setup, so a change to the checks changes both the
+    private setup (`shipit store put setup`) and `ci.yml`.
+  - ShipIt comes from its Claude Code plugin, which ships its own binary; it is not a flake input, since a second
+    `shipit` on the PATH would shadow the plugin's.
