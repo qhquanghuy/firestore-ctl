@@ -19,7 +19,7 @@ use gcloud_sdk::tonic::{Request, Status, Streaming};
 use gcloud_sdk::{GoogleApi, GoogleAuthMiddleware};
 
 use crate::domain::{
-    AggregateQuery, CallDeadline, CollectionId, DbTarget, DocPath, Document, Query, Write,
+    AggregateQuery, CallDeadline, CollectionId, Cursor, DbTarget, DocPath, Document, Query, Write,
 };
 use crate::policy::WriteAccess;
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -116,8 +116,12 @@ impl Firestore for GrpcFirestore {
             .transpose()
     }
 
-    async fn query(&self, q: &Query) -> Result<Vec<Document>, GatewayError> {
-        let (parent, query) = to_proto::structured_query(q, &self.target);
+    async fn query(
+        &self,
+        q: &Query,
+        after: Option<&Cursor>,
+    ) -> Result<Vec<Document>, GatewayError> {
+        let (parent, query) = to_proto::page_query(q, after, &self.target);
         let request = proto::RunQueryRequest {
             parent: parent.clone(),
             query_type: Some(proto::run_query_request::QueryType::StructuredQuery(query)),

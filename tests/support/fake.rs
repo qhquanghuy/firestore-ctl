@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use firectl::domain::{
-    AggregateQuery, Aggregation, CollectionId, DbTarget, DocPath, Document, FieldOp, Fields, Guard,
-    Op, Query, Scope, SetMode, Timestamp, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldOp,
+    Fields, Guard, Op, Query, Scope, SetMode, Timestamp, UpdateTime, Value, Write,
 };
 use firectl::policy::WriteAccess;
 use firectl::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -75,7 +75,7 @@ impl FakeFirestore {
         UpdateTime::new(Timestamp::from_unix(seconds, 0).expect("in-range timestamp"))
     }
 
-    fn matching(&self, q: &Query) -> Result<Vec<Document>, GatewayError> {
+    fn matching(&self, q: &Query, after: Option<&Cursor>) -> Result<Vec<Document>, GatewayError> {
         let unsupported =
             |what: &str| Err(GatewayError::Other(format!("fake: unsupported {what}")));
         if !q.order.is_empty() {
@@ -93,10 +93,14 @@ impl FakeFirestore {
         if q.filters.iter().any(|f| f.field().segments().len() != 1) {
             return unsupported("nested field filter");
         }
+        if after.is_some_and(|c| !c.values().is_empty()) {
+            return unsupported("cursor with order values");
+        }
         Ok(self
             .docs
             .borrow()
             .values()
+            .filter(|d| after.is_none_or(|c| d.path > *c.last()))
             .filter(|d| in_scope(&q.scope, d))
             .filter(|d| {
                 q.filters
@@ -217,12 +221,16 @@ impl Firestore for FakeFirestore {
         Ok(self.stored(p))
     }
 
-    async fn query(&self, q: &Query) -> Result<Vec<Document>, GatewayError> {
+    async fn query(
+        &self,
+        q: &Query,
+        after: Option<&Cursor>,
+    ) -> Result<Vec<Document>, GatewayError> {
         self.record("query");
         if self.index_missing {
             return Err(Self::missing_index());
         }
-        self.matching(q)
+        self.matching(q, after)
     }
 
     async fn aggregate(&self, q: &AggregateQuery) -> Result<AggregateResult, GatewayError> {
@@ -235,7 +243,7 @@ impl Firestore for FakeFirestore {
                 "fake: unsupported aggregation (only count is modelled)".to_owned(),
             ));
         }
-        let count = self.matching(&q.query)?.len();
+        let count = self.matching(&q.query, None)?.len();
         Ok(AggregateResult::new(
             q.aggregations
                 .iter()

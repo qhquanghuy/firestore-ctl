@@ -105,7 +105,7 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .map(Output::Document)
             .ok_or(AppError::NotFound(p)),
         Cleared::Query(q) => fs
-            .query(&q)
+            .query(&q, None)
             .await
             .map(|docs| Output::Documents {
                 docs,

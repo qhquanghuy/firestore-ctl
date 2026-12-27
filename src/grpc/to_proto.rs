@@ -19,9 +19,9 @@ use gcloud_sdk::google::firestore::v1::value::ValueType;
 use gcloud_sdk::prost_types;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, DbTarget, Direction, DocPath, FieldOp, FieldPath, Fields, Filter,
-    Guard, Op, OrderBy, Query, Scope, SetDoc, SetMode, Timestamp, UpdateDoc, UpdateTime, Value,
-    Write, check_field_ops,
+    AggregateQuery, Aggregation, Cursor, DbTarget, Direction, DocPath, FieldOp, FieldPath, Fields,
+    Filter, Guard, Op, OrderBy, Query, Scope, SetDoc, SetMode, Timestamp, UpdateDoc, UpdateTime,
+    Value, Write, check_field_ops,
 };
 use crate::port::GatewayError;
 
@@ -119,6 +119,15 @@ pub(super) fn structured_query(q: &Query, t: &DbTarget) -> (String, proto::Struc
         ..Default::default()
     };
     (parent, query)
+}
+
+/// The query of one page of a scan.
+pub(super) fn page_query(
+    q: &Query,
+    _after: Option<&Cursor>,
+    t: &DbTarget,
+) -> (String, proto::StructuredQuery) {
+    structured_query(q, t)
 }
 
 fn order(o: &OrderBy) -> ProtoOrder {
@@ -368,8 +377,8 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        AggregateQuery, Aggregation, DeleteDoc, FieldOp, Guard, Limit, NonEmptyVec, Op, SetDoc,
-        SetMode, UpdateDoc,
+        AggregateQuery, Aggregation, DeleteDoc, Document, FieldOp, Guard, Limit, NonEmptyVec, Op,
+        SetDoc, SetMode, UpdateDoc,
     };
     use crate::grpc::test_util::{doc, eq, query, target};
 
@@ -544,6 +553,63 @@ mod tests {
         );
         let (_, plain) = structured_query(&query("users"), &named());
         assert_eq!((plain.limit, plain.select), (None, None));
+    }
+
+    #[test]
+    fn a_cursor_starts_the_page_after_the_last_document_by_full_name() {
+        use proto::structured_query::Direction as Sent;
+
+        let last = Document {
+            path: doc("shops/s1/orders/o1"),
+            update_time: at("2026-01-05T10:00:00Z"),
+            data: BTreeMap::from([("total".to_owned(), Value::Int(10))]),
+        };
+        let mut q = query("users");
+        q.scope = Scope::Group {
+            parent: Some(doc("shops/s1")),
+            id: "orders".parse().unwrap(),
+        };
+        let name = ValueType::ReferenceValue(format!("{ROOT}/shops/s1/orders/o1"));
+        let (asc, desc) = (Sent::Ascending as i32, Sent::Descending as i32);
+        let page = |order: &[&str]| {
+            let q = Query {
+                order: order.iter().map(|o| o.parse().unwrap()).collect(),
+                ..q.clone()
+            };
+            let cursor = Cursor::after(&last, &q.order).unwrap();
+            let (parent, sent) = page_query(&q, Some(&cursor), &named());
+            assert_eq!(parent, format!("{ROOT}/shops/s1"));
+            let order: Vec<_> = sent
+                .order_by
+                .into_iter()
+                .map(|o| (o.field.unwrap().field_path, o.direction))
+                .collect();
+            let start = sent.start_at.map(|c| {
+                let values: Vec<_> = c
+                    .values
+                    .into_iter()
+                    .map(|v| v.value_type.unwrap())
+                    .collect();
+                (values, c.before)
+            });
+            (order, start)
+        };
+        let by = |field: &str, direction| (field.to_owned(), direction);
+
+        assert_eq!(
+            page(&["total:desc"]),
+            (
+                vec![by("total", desc), by("__name__", desc)],
+                Some((vec![ValueType::IntegerValue(10), name.clone()], false))
+            )
+        );
+        let by_name_once = (vec![by("__name__", asc)], Some((vec![name.clone()], false)));
+        assert_eq!(page(&["__name__"]), by_name_once);
+        assert_eq!(page(&[]), by_name_once);
+        assert_eq!(
+            page_query(&q, None, &named()),
+            structured_query(&q, &named())
+        );
     }
 
     #[test]
