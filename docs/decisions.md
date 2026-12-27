@@ -205,7 +205,7 @@ Terms: see `glossary.md`.
   it runs the same commands as plain steps (no ShipIt, no receipt), then the coverage steps read that run, so no CI
   job repeats a check. The Nix packaging (`nix flake check`, `.#static`) is built only by the release workflow.
   - Private: `shipit init --private` writes it to `.git/shipit/setup.toml`, never committed. The committed
-    0.1.0 setup needed a chain of upgrade pull requests and pin moves for each ShipIt release. The cost: CI does not recheck the setup, so a change to the checks changes both the
+    setup needed a chain of upgrade pull requests and pin moves for each ShipIt release. The cost: CI does not recheck the setup, so a change to the checks changes both the
     private setup (`shipit store put setup`) and `ci.yml`.
   - ShipIt comes from its Claude Code plugin, which ships its own binary; it is not a flake input, since a second
     `shipit` on the PATH would shadow the plugin's.
