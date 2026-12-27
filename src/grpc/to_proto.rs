@@ -21,7 +21,7 @@ use gcloud_sdk::prost_types;
 use crate::domain::{
     AggregateQuery, Aggregation, Cursor, DbTarget, Direction, DocPath, FieldOp, FieldPath, Fields,
     Filter, Guard, Op, OrderBy, Query, Scope, SetDoc, SetMode, Timestamp, UpdateDoc, UpdateTime,
-    Value, Write, check_field_ops,
+    Value, Write, check_field_ops, is_document_name,
 };
 use crate::port::GatewayError;
 
@@ -121,22 +121,44 @@ pub(super) fn structured_query(q: &Query, t: &DbTarget) -> (String, proto::Struc
     (parent, query)
 }
 
-/// The query of one page of a scan.
+/// Firestore orders by the document name last on its own, but a cursor holds the name's value
+/// only for an order that is spelled out.
 pub(super) fn page_query(
     q: &Query,
-    _after: Option<&Cursor>,
+    after: Option<&Cursor>,
     t: &DbTarget,
 ) -> (String, proto::StructuredQuery) {
-    structured_query(q, t)
+    let (parent, mut query) = structured_query(q, t);
+    if let Some(after) = after {
+        let mut values: Vec<_> = after.values().iter().map(|v| value(v, t)).collect();
+        if !q.order.iter().any(|o| is_document_name(&o.field)) {
+            query.order_by.push(ProtoOrder {
+                field: Some(FieldReference {
+                    field_path: "__name__".to_owned(),
+                }),
+                direction: direction(q.order.last().map_or(Direction::Asc, |o| o.direction)),
+            });
+            values.push(value(&Value::Ref(after.last().clone()), t));
+        }
+        query.start_at = Some(proto::Cursor {
+            values,
+            before: false,
+        });
+    }
+    (parent, query)
+}
+
+fn direction(d: Direction) -> i32 {
+    match d {
+        Direction::Asc => ProtoDirection::Ascending as i32,
+        Direction::Desc => ProtoDirection::Descending as i32,
+    }
 }
 
 fn order(o: &OrderBy) -> ProtoOrder {
     ProtoOrder {
         field: Some(field_ref(&o.field)),
-        direction: match o.direction {
-            Direction::Asc => ProtoDirection::Ascending,
-            Direction::Desc => ProtoDirection::Descending,
-        } as i32,
+        direction: direction(o.direction),
     }
 }
 
