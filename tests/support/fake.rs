@@ -25,6 +25,7 @@ pub(crate) struct FakeFirestore {
     calls: RefCell<Vec<&'static str>>,
     clock: Cell<i64>,
     index_missing: bool,
+    query_refused_from: Option<usize>,
 }
 
 impl Default for FakeFirestore {
@@ -41,13 +42,28 @@ impl FakeFirestore {
             calls: RefCell::default(),
             clock: Cell::new(1_000),
             index_missing: false,
+            query_refused_from: None,
         }
     }
 
     pub(crate) fn with(doc: Document) -> Self {
+        Self::with_all([doc])
+    }
+
+    pub(crate) fn with_all(docs: impl IntoIterator<Item = Document>) -> Self {
         let fake = Self::default();
-        fake.docs.borrow_mut().insert(doc.path.clone(), doc);
+        fake.docs
+            .borrow_mut()
+            .extend(docs.into_iter().map(|d| (d.path.clone(), d)));
         fake
+    }
+
+    /// Refuses the `n`-th `query` call, counted from 1, and every later one.
+    pub(crate) fn failing_from_query_call(self, n: usize) -> Self {
+        Self {
+            query_refused_from: Some(n),
+            ..self
+        }
     }
 
     pub(crate) fn without_index(self) -> Self {
@@ -229,6 +245,14 @@ impl Firestore for FakeFirestore {
         self.record("query");
         if self.index_missing {
             return Err(Self::missing_index());
+        }
+        let call = self.calls().iter().filter(|c| **c == "query").count();
+        if let Some(n) = self.query_refused_from
+            && call >= n
+        {
+            return Err(GatewayError::PermissionDenied(format!(
+                "fake: refused query call {n}"
+            )));
         }
         self.matching(q, after)
     }

@@ -1,8 +1,10 @@
+use std::ops::ControlFlow;
+
 use thiserror::Error;
 
 use crate::domain::{
     AggregateQuery, Aggregation, CollectionId, DbTarget, DocPath, Document, FieldPath, IndexAdvice,
-    Query, Write, required_index,
+    Limit, Query, Write, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -128,6 +130,16 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .map(Output::Indexes)
             .map_err(AppError::Gateway),
     }
+}
+
+/// Reads the result of `q` page by page, until the last page or until `on_page` breaks.
+pub async fn scan<F: Firestore, B>(
+    _fs: &F,
+    _q: &Query,
+    _page_size: Limit,
+    _on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
+) -> Result<ControlFlow<B>, AppError> {
+    Ok(ControlFlow::Continue(()))
 }
 
 fn index_error(e: GatewayError, advice: impl FnOnce() -> Option<IndexAdvice>) -> AppError {
