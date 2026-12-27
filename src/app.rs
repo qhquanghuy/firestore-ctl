@@ -75,6 +75,21 @@ enum Cleared {
     Write(Write, WriteAccess),
 }
 
+impl Authorized {
+    /// The query to read with [`scan`]: one without a limit.
+    #[must_use]
+    pub fn scan(&self) -> Option<&Query> {
+        match &self.0 {
+            Cleared::Query(q) => q.limit.is_none().then_some(q),
+            Cleared::Get(_)
+            | Cleared::Aggregate(_)
+            | Cleared::Collections(_)
+            | Cleared::Indexes(_)
+            | Cleared::Write(..) => None,
+        }
+    }
+}
+
 pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
     match req {
         Request::Write(w) => ctx

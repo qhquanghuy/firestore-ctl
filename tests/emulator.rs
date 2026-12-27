@@ -10,9 +10,10 @@
 )]
 
 use std::collections::BTreeSet;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use assert_cmd::Command;
 use pretty_assertions::assert_eq;
@@ -705,6 +706,73 @@ fn a_query_stopping_at_the_default_limit_says_so_on_stderr() {
     emu.create("nums/extra", &json!({"i": 100}));
     assert_eq!(run(&["query", "nums"]).1, note);
     assert_eq!(records(&run(&["query", "nums", "--all"]).0).len(), 101);
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn query_all_streams_every_document_once_and_stops_for_a_closed_reader() {
+    let emu = Emulator::project("scan");
+    // Padded so that the whole result is larger than a pipe holds.
+    let pad = "x".repeat(4096);
+    for i in 0..24 {
+        let tag = if i % 2 == 0 { "a" } else { "b" };
+        let mut data = json!({"n": i, "tag": tag, "pad": pad});
+        match i % 3 {
+            0 => data["a"] = json!({"b": i}),
+            1 => data["a"] = json!({"c": i}),
+            _ => {}
+        }
+        emu.create(&format!("items/i{i:02}"), &data);
+    }
+    for path in ["shops/s1/orders/o1", "shops/s2/orders/o1", "orders/o1"] {
+        emu.create(path, &json!({"n": 1}));
+    }
+
+    let queries: [&[&str]; 8] = [
+        &["items"],
+        &["items", "--order-by", "n:desc"],
+        &["items", "--where", "n >= 3"],
+        &["items", "--order-by", "n", "--select", "tag"],
+        &["items", "--order-by", "n", "--select", "a.b"],
+        &["items", "--order-by", "n", "--offset", "7"],
+        &["items", "--order-by", "n:desc", "--format", "json"],
+        &["--group", "orders"],
+    ];
+    for query in queries {
+        let run = |tail: &[&str]| emu.ok(&[&["query"], query, tail].concat());
+        let one_call = run(&["--limit", "1000"]);
+        assert!(one_call.contains("_path"), "{query:?}: {one_call}");
+        assert_eq!(run(&["--all", "--page-size", "2"]), one_call, "{query:?}");
+    }
+
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("firectl"))
+        .env("FIRECTL_PROJECT", &emu.project)
+        .env("XDG_CACHE_HOME", "/dev/null/firectl-test-cache")
+        .env_remove("FIRECTL_DATABASE")
+        .env_remove("FIRECTL_TIMEOUT")
+        .env_remove("FIRECTL_COMPLETE")
+        .args(["query", "items", "--all", "--page-size", "2"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn firectl");
+    let mut first = String::new();
+    // The reader is a temporary, so the pipe closes after the first line.
+    BufReader::new(child.stdout.take().expect("piped stdout"))
+        .read_line(&mut first)
+        .expect("read the first line");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().expect("poll firectl").is_none() {
+        if Instant::now() > deadline {
+            child.kill().expect("kill firectl");
+            panic!("still running 10 s after its reader closed");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().expect("firectl output");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(parse(&first)["_path"], "items/i00");
 }
 
 #[test]

@@ -246,6 +246,18 @@ impl Cli {
     pub fn render_opts(&self, is_tty: bool) -> RenderOpts {
         self.out.render_opts(is_tty, self.cmd.default_format())
     }
+
+    #[must_use]
+    pub fn page_size(&self) -> Limit {
+        if let Cmd::Query {
+            page_size: Some(n), ..
+        } = self.cmd
+        {
+            Limit::from(n)
+        } else {
+            Limit::PAGE
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,6 +369,9 @@ pub enum Cmd {
         /// Return only these fields, comma separated: `name,address.city`.
         #[arg(long, value_name = "FIELDS", add = field_completer(FieldKind::Select))]
         select: Option<FieldList>,
+        // Hidden, for tests: makes a scan of a few documents take several pages.
+        #[arg(long, hide = true, requires = "all", value_name = "N")]
+        page_size: Option<NonZeroU32>,
     },
     /// Count documents, or sum/average a numeric field, on the server.
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -623,6 +638,7 @@ impl Cli {
                 all,
                 offset,
                 select,
+                page_size: _,
             } => query(selection).map(|q| {
                 Request::Query(Query {
                     order: order_by,

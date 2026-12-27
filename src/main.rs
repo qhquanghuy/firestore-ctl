@@ -7,14 +7,14 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 use clap_complete::CompleteEnv;
-use firectl::app::{self, AppError, Context};
+use firectl::app::{self, AppError, Context, Output};
 use firectl::cli::{Cli, Cmd, truncation_note};
 use firectl::complete::{COMPLETE_VAR, registration_line, shells};
 use firectl::domain::DbTarget;
 use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
-use firectl::render::{render, render_error};
+use firectl::render::{DocStream, render, render_error};
 
 /// Flushed, because stdout is line-buffered even in a pipe. A closed pipe (`| head`) means the
 /// reader went away, which is not an error worth reporting.
@@ -34,6 +34,13 @@ fn emit(text: &str) -> ExitCode {
         ControlFlow::Continue(()) => ExitCode::SUCCESS,
         ControlFlow::Break(code) => code,
     }
+}
+
+enum Done {
+    /// Still to be rendered.
+    Output(Output),
+    /// A scan, printed as it arrived.
+    Scanned(ExitCode),
 }
 
 fn fail(e: &AppError, target: &DbTarget) -> ExitCode {
@@ -92,6 +99,7 @@ async fn run() -> ExitCode {
 
     let is_write = cli.cmd.is_write();
     let default_limit = cli.cmd.uses_default_limit();
+    let page_size = cli.page_size();
     let parsed = WritePolicy::from_env_value(std::env::var("FIRECTL_WRITABLE").ok().as_deref());
     let ctx = match effective_policy(parsed, is_write) {
         Ok(policy) => Context {
@@ -112,17 +120,30 @@ async fn run() -> ExitCode {
         let fs = grpc::connect(&target, deadline)
             .await
             .map_err(AppError::Gateway)?;
-        app::run(&fs, authorized).await
+        if let Some(q) = authorized.scan() {
+            let mut stream = DocStream::new(opts, q.select.clone());
+            let end = app::scan(&fs, q, page_size, |docs| {
+                write_out(&mut io::stdout().lock(), &stream.page(&docs))
+            })
+            .await?;
+            Ok(Done::Scanned(match end {
+                ControlFlow::Continue(()) => emit(&stream.end()),
+                ControlFlow::Break(code) => code,
+            }))
+        } else {
+            app::run(&fs, authorized).await.map(Done::Output)
+        }
     }
     .await;
 
     match outcome {
-        Ok(output) => {
+        Ok(Done::Output(output)) => {
             if let Some(note) = truncation_note(default_limit, &output) {
                 eprint!("{note}");
             }
             emit(&render(&output, &opts))
         }
+        Ok(Done::Scanned(code)) => code,
         Err(e) => fail(&e, &target),
     }
 }
