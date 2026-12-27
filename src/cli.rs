@@ -101,6 +101,7 @@ Output:
   --format table|json|jsonl picks another format; --plain drops the type tags.
   `query` stops at 100 documents unless --limit or --all; when it returns exactly 100 by
   default, a note on stderr says there may be more (stdout stays clean).
+  `query --all` prints each page as it arrives; closing the reader (`| head`) stops it.
 
 Exit codes:
   (the process exit codes; match on these in scripts)
@@ -142,8 +143,8 @@ pub struct ConnArgs {
     /// `(default)`.
     #[arg(long, global = true, value_name = "DATABASE")]
     pub database: Option<DatabaseId>,
-    /// Deadline for each Firestore call, e.g. 30s or 5m. Default: the `FIRECTL_TIMEOUT`
-    /// environment variable, else 60s.
+    /// Deadline for each Firestore call (each page of `query --all`), e.g. 30s or 5m.
+    /// Default: the `FIRECTL_TIMEOUT` environment variable, else 60s.
     #[arg(long, global = true, value_name = "DURATION")]
     pub timeout: Option<CallDeadline>,
 }
@@ -360,7 +361,7 @@ pub enum Cmd {
         /// Maximum documents returned.
         #[arg(long, value_name = "N", conflicts_with = "all")]
         limit: Option<NonZeroU32>,
-        /// No limit.
+        /// No limit: read every document, one page at a time.
         #[arg(long)]
         all: bool,
         /// Skip this many documents.
