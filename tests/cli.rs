@@ -73,6 +73,22 @@ fn no_subcommand_help_mentions_writable() {
 }
 
 #[test]
+fn help_documents_the_call_deadline() {
+    firectl().arg("--help").assert().success().stdout(
+        contains("--timeout <DURATION>")
+            .and(contains(
+                "FIRECTL_TIMEOUT    default for --timeout (otherwise 60s)",
+            ))
+            .and(contains("a call past its deadline")),
+    );
+    firectl()
+        .args(["query", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("--timeout <DURATION>"));
+}
+
+#[test]
 fn help_states_the_output_defaults() {
     firectl()
         .arg("--help")
