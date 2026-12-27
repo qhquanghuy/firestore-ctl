@@ -57,6 +57,7 @@ impl fmt::Display for CallDeadline {
 mod tests {
     use proptest::prelude::*;
 
+    use super::*;
     use crate::domain::arb;
 
     proptest! {
@@ -65,6 +66,15 @@ mod tests {
         #[test]
         fn call_deadline_display_then_parse_is_identity(d in arb::call_deadline()) {
             prop_assert_eq!(d.to_string().parse(), Ok(d));
+        }
+
+        #[test]
+        fn call_deadline_reads_seconds_and_minutes(n in 1..=u64::MAX / 60) {
+            let secs = |s| CallDeadline::from_secs(NonZeroU64::new(s).unwrap());
+            prop_assert_eq!(format!("{n}s").parse(), Ok(secs(n)));
+            let minutes = format!("{n}m").parse::<CallDeadline>();
+            prop_assert_eq!(&minutes, &Ok(secs(60 * n)));
+            prop_assert_eq!(minutes.unwrap().to_string(), format!("{}s", 60 * n));
         }
     }
 }
