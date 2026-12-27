@@ -1,13 +1,16 @@
 use gcloud_sdk::tonic::{Code, Status};
 
-use super::connect::CALL_TIMEOUT;
-use crate::domain::{DocPath, Write};
+use crate::domain::{CallDeadline, DocPath, Write};
 use crate::port::GatewayError;
 
 /// A failed precondition is classified by [`write_error`] (it depends on the write's guard); elsewhere it
 /// is a missing index only if its message says so.
 #[must_use]
-pub(super) fn map_status(s: &Status, path: Option<&DocPath>) -> GatewayError {
+pub(super) fn map_status(
+    s: &Status,
+    path: Option<&DocPath>,
+    deadline: CallDeadline,
+) -> GatewayError {
     let message = s.message();
     match (s.code(), path) {
         (Code::NotFound, Some(p)) if !names_missing_database(message) => {
@@ -24,7 +27,7 @@ pub(super) fn map_status(s: &Status, path: Option<&DocPath>) -> GatewayError {
         (Code::PermissionDenied, _) => GatewayError::PermissionDenied(message.to_owned()),
         (Code::DeadlineExceeded, _) => GatewayError::Other(format!(
             "Firestore call timed out after {}s ({message})",
-            CALL_TIMEOUT.as_secs()
+            deadline.duration().as_secs()
         )),
         // The auth middleware fails a call before it is sent when it cannot get a token;
         // tonic reports that as `Unknown` with the middleware's message.
@@ -40,11 +43,11 @@ pub(super) fn map_status(s: &Status, path: Option<&DocPath>) -> GatewayError {
 /// [`GatewayError::PreconditionFailed`]. Without a guard, `FAILED_PRECONDITION` is not the document's
 /// doing and `NOT_FOUND` means the document is missing.
 #[must_use]
-pub(super) fn write_error(s: &Status, w: &Write) -> GatewayError {
+pub(super) fn write_error(s: &Status, w: &Write, deadline: CallDeadline) -> GatewayError {
     let precondition = || GatewayError::PreconditionFailed(w.path().clone());
     match (s.code(), w.guard()) {
         (Code::FailedPrecondition, Some(_)) => precondition(),
-        (_, guard) => match (map_status(s, Some(w.path())), guard) {
+        (_, guard) => match (map_status(s, Some(w.path()), deadline), guard) {
             (GatewayError::NotFound(_), Some(_)) => precondition(),
             (e, _) => e,
         },
@@ -79,7 +82,7 @@ mod tests {
             "The query requires an index. You can create it here: https://console.firebase.google.com/x?create_composite=abc",
         );
         assert!(matches!(
-            map_status(&s, None),
+            map_status(&s, None, CallDeadline::default()),
             GatewayError::MissingIndex { console_url: Some(u) }
                 if u == "https://console.firebase.google.com/x?create_composite=abc"
         ));
@@ -90,7 +93,7 @@ mod tests {
         let s =
             Status::failed_precondition("requires an index (create: https://example.com/i?a=b).");
         assert!(matches!(
-            map_status(&s, None),
+            map_status(&s, None, CallDeadline::default()),
             GatewayError::MissingIndex { console_url: Some(u) } if u == "https://example.com/i?a=b"
         ));
     }
@@ -99,7 +102,7 @@ mod tests {
     fn missing_index_without_url_has_none() {
         let s = Status::failed_precondition("The query requires an INDEX.");
         assert_eq!(
-            map_status(&s, None),
+            map_status(&s, None, CallDeadline::default()),
             GatewayError::MissingIndex { console_url: None }
         );
     }
@@ -107,9 +110,12 @@ mod tests {
     #[test]
     fn auth_errors_map_to_auth_kind() {
         let s = Status::unauthenticated("bad token");
-        assert!(matches!(map_status(&s, None), GatewayError::Auth(_)));
         assert!(matches!(
-            map_status(&s, Some(&doc("users/u1"))),
+            map_status(&s, None, CallDeadline::default()),
+            GatewayError::Auth(_)
+        ));
+        assert!(matches!(
+            map_status(&s, Some(&doc("users/u1")), CallDeadline::default()),
             GatewayError::Auth(_)
         ));
     }
@@ -117,7 +123,9 @@ mod tests {
     #[test]
     fn credential_failures_surfaced_by_the_transport_are_auth() {
         let s = Status::unknown("Service was not ready: credentials error: token expired");
-        assert!(matches!(map_status(&s, None), GatewayError::Auth(m) if m.contains("expired")));
+        assert!(
+            matches!(map_status(&s, None, CallDeadline::default()), GatewayError::Auth(m) if m.contains("expired"))
+        );
     }
 
     #[test]
@@ -125,9 +133,12 @@ mod tests {
         let p = doc("users/u1");
         let s =
             Status::not_found("No document to update: projects/p/databases/d/documents/users/u1");
-        assert_eq!(map_status(&s, Some(&p)), GatewayError::NotFound(p));
+        assert_eq!(
+            map_status(&s, Some(&p), CallDeadline::default()),
+            GatewayError::NotFound(p)
+        );
         assert!(matches!(
-            map_status(&s, None),
+            map_status(&s, None, CallDeadline::default()),
             GatewayError::ResourceNotFound(_)
         ));
     }
@@ -138,7 +149,7 @@ mod tests {
             "The database projects/p/databases/nope does not exist for project p.",
         );
         assert!(matches!(
-            map_status(&s, Some(&doc("users/u1"))),
+            map_status(&s, Some(&doc("users/u1")), CallDeadline::default()),
             GatewayError::ResourceNotFound(_)
         ));
     }
@@ -147,11 +158,15 @@ mod tests {
     fn already_exists_needs_a_document() {
         let p = doc("users/u1");
         assert_eq!(
-            map_status(&Status::already_exists("Document already exists"), Some(&p)),
+            map_status(
+                &Status::already_exists("Document already exists"),
+                Some(&p),
+                CallDeadline::default()
+            ),
             GatewayError::AlreadyExists(p)
         );
         assert!(matches!(
-            map_status(&Status::already_exists("x"), None),
+            map_status(&Status::already_exists("x"), None, CallDeadline::default()),
             GatewayError::Other(_)
         ));
     }
@@ -162,14 +177,16 @@ mod tests {
             assert!(matches!(
                 map_status(
                     &Status::failed_precondition("something else"),
-                    path.as_ref()
+                    path.as_ref(),
+                    CallDeadline::default()
                 ),
                 GatewayError::Other(_)
             ));
             assert!(matches!(
                 map_status(
                     &Status::failed_precondition("needs an index"),
-                    path.as_ref()
+                    path.as_ref(),
+                    CallDeadline::default()
                 ),
                 GatewayError::MissingIndex { .. }
             ));
@@ -180,7 +197,7 @@ mod tests {
     fn deadline_exceeded_says_the_call_timed_out() {
         let s = Status::deadline_exceeded("total request timeout of 60s elapsed");
         assert!(matches!(
-            map_status(&s, None),
+            map_status(&s, None, CallDeadline::default()),
             GatewayError::Other(m) if m.contains("timed out after 60s")
         ));
     }
@@ -188,11 +205,15 @@ mod tests {
     #[test]
     fn permission_denied_is_distinct_from_authentication() {
         assert!(matches!(
-            map_status(&Status::permission_denied("no access"), None),
+            map_status(&Status::permission_denied("no access"), None, CallDeadline::default()),
             GatewayError::PermissionDenied(m) if m == "no access"
         ));
         assert!(matches!(
-            map_status(&Status::unauthenticated("bad token"), None),
+            map_status(
+                &Status::unauthenticated("bad token"),
+                None,
+                CallDeadline::default()
+            ),
             GatewayError::Auth(_)
         ));
     }
@@ -230,7 +251,7 @@ mod tests {
                 "No document to update: projects/p/databases/d/documents/users/u1",
             );
             assert_eq!(
-                write_error(&s, &delete(guard())),
+                write_error(&s, &delete(guard()), CallDeadline::default()),
                 GatewayError::PreconditionFailed(p())
             );
         }
@@ -241,7 +262,7 @@ mod tests {
                 "No document to delete: projects/p/databases/d/documents/users/u1",
             );
             assert_eq!(
-                write_error(&s, &delete(Guard::None)),
+                write_error(&s, &delete(Guard::None), CallDeadline::default()),
                 GatewayError::NotFound(p())
             );
         }
@@ -254,7 +275,7 @@ mod tests {
             ] {
                 let s = Status::failed_precondition(message);
                 assert_eq!(
-                    write_error(&s, &delete(guard())),
+                    write_error(&s, &delete(guard()), CallDeadline::default()),
                     GatewayError::PreconditionFailed(p())
                 );
             }
@@ -264,23 +285,29 @@ mod tests {
         fn unguarded_failed_precondition_is_not_a_failed_precondition() {
             let s = Status::failed_precondition("transaction conflict");
             assert!(matches!(
-                write_error(&s, &delete(Guard::None)),
+                write_error(&s, &delete(Guard::None), CallDeadline::default()),
                 GatewayError::Other(_)
             ));
-            assert!(matches!(write_error(&s, &create()), GatewayError::Other(_)));
+            assert!(matches!(
+                write_error(&s, &create(), CallDeadline::default()),
+                GatewayError::Other(_)
+            ));
         }
 
         #[test]
         fn create_on_an_existing_document_is_already_exists() {
             let s = Status::already_exists("Document already exists");
-            assert_eq!(write_error(&s, &create()), GatewayError::AlreadyExists(p()));
+            assert_eq!(
+                write_error(&s, &create(), CallDeadline::default()),
+                GatewayError::AlreadyExists(p())
+            );
         }
 
         #[test]
         fn guarded_write_to_a_missing_database_stays_resource_not_found() {
             let s = Status::not_found("The database projects/p/databases/x does not exist.");
             assert!(matches!(
-                write_error(&s, &delete(guard())),
+                write_error(&s, &delete(guard()), CallDeadline::default()),
                 GatewayError::ResourceNotFound(_)
             ));
         }
@@ -290,7 +317,7 @@ mod tests {
     fn other_statuses_keep_code_and_message() {
         let s = Status::invalid_argument("bad field");
         assert!(matches!(
-            map_status(&s, None),
+            map_status(&s, None, CallDeadline::default()),
             GatewayError::Other(m) if m.contains("InvalidArgument") && m.contains("bad field")
         ));
     }

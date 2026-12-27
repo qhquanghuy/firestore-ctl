@@ -75,6 +75,7 @@ impl Emulator {
     fn firectl(&self, args: &[&str]) -> Command {
         let mut cmd = Command::cargo_bin("firectl").expect("firectl binary builds");
         cmd.env_remove("FIRECTL_DATABASE")
+            .env_remove("FIRECTL_TIMEOUT")
             .env_remove("FIRECTL_COMPLETE")
             .env("XDG_CACHE_HOME", "/dev/null/firectl-test-cache")
             .env("FIRECTL_PROJECT", &self.project)

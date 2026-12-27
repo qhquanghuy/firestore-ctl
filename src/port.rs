@@ -1,8 +1,8 @@
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CollectionId, DocPath, Document, IndexSpec, Query, UpdateTime,
-    Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, CollectionId, DocPath, Document, IndexSpec, Query,
+    UpdateTime, Value, Write,
 };
 use crate::policy::WriteAccess;
 
@@ -69,6 +69,8 @@ pub enum GatewayError {
     Auth(String),
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+    #[error("call exceeded {0}; raise --timeout")]
+    Timeout(CallDeadline),
     #[error("{0}")]
     Other(String),
 }

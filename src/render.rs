@@ -137,6 +137,7 @@ pub fn render_error(e: &AppError, t: &DbTarget) -> String {
             | GatewayError::AlreadyExists(_)
             | GatewayError::PreconditionFailed(_)
             | GatewayError::ResourceNotFound(_)
+            | GatewayError::Timeout(_)
             | GatewayError::Other(_),
         )
         | AppError::WritesDisabled(_)

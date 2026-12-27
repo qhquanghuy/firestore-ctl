@@ -18,6 +18,7 @@ fn firectl() -> Command {
         .env_remove("FIRECTL_COMPLETE")
         .env_remove("FIRECTL_PROJECT")
         .env_remove("FIRECTL_DATABASE")
+        .env_remove("FIRECTL_TIMEOUT")
         .env_remove("FIRECTL_WRITABLE");
     cmd
 }

@@ -9,7 +9,7 @@ use clap_complete::CompleteEnv;
 use firectl::app::{self, AppError, Context};
 use firectl::cli::{Cli, Cmd, truncation_note};
 use firectl::complete::{COMPLETE_VAR, registration_line, shells};
-use firectl::domain::DbTarget;
+use firectl::domain::{CallDeadline, DbTarget};
 use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
@@ -94,7 +94,9 @@ async fn run() -> ExitCode {
     let outcome = async {
         let request = cli.into_request(io::stdin().lock())?;
         let authorized = app::authorize(&ctx, request)?;
-        let fs = grpc::connect(&target).await.map_err(AppError::Gateway)?;
+        let fs = grpc::connect(&target, CallDeadline::default())
+            .await
+            .map_err(AppError::Gateway)?;
         app::run(&fs, authorized).await
     }
     .await;

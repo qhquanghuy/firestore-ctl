@@ -25,7 +25,8 @@ use serde_json::json;
 
 use crate::cli::{Cli, CompletionShell, ConnArgs};
 use crate::domain::{
-    AnyPath, CollectionId, DbTarget, Document, FieldPath, Fields, Limit, Op, Query, Scope, Value,
+    AnyPath, CallDeadline, CollectionId, DbTarget, Document, FieldPath, Fields, Limit, Op, Query,
+    Scope, Value,
 };
 use crate::grpc;
 use crate::parse::{split_around, unquoted};
@@ -158,6 +159,7 @@ impl Invocation {
         let conn = ConnArgs {
             project: matches.as_ref().and_then(|m| parsed(m, "project")),
             database: matches.as_ref().and_then(|m| parsed(m, "database")),
+            timeout: None,
         };
         Self {
             target: conn.target(env).ok().flatten(),
@@ -397,7 +399,7 @@ fn field_position(kind: FieldKind, current: &str) -> FieldPosition<'_> {
 
 fn fetch_collections(target: &DbTarget) -> Option<Vec<String>> {
     within_deadline(async {
-        let fs = grpc::connect(target).await.ok()?;
+        let fs = grpc::connect(target, CallDeadline::default()).await.ok()?;
         let ids = fs.list_collections(None).await.ok()?;
         Some(ids.iter().map(ToString::to_string).collect())
     })
@@ -413,7 +415,7 @@ fn fetch_fields(target: &DbTarget, scope: &Scope) -> Option<Vec<String>> {
         select: None,
     };
     within_deadline(async {
-        let fs = grpc::connect(target).await.ok()?;
+        let fs = grpc::connect(target, CallDeadline::default()).await.ok()?;
         let docs = fs.query(&query).await.ok()?;
         Some(
             field_names(&docs)

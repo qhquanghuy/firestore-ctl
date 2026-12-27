@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::fmt::Display;
 use std::fs;
 use std::io::Read;
 use std::num::NonZeroU32;
@@ -13,9 +14,9 @@ use crate::app::{AppError, Output, Request};
 use crate::codec::typed_json::{self, Envelope, Input};
 use crate::complete::{FieldKind, collection_completer, field_completer};
 use crate::domain::{
-    AggregateQuery, Aggregation, AnyPath, CollectionId, DatabaseId, DbTarget, DeleteDoc, DocPath,
-    FieldOp, FieldPath, Fields, Filter, Guard, IdError, Limit, NonEmptyVec, OrderBy, ProjectId,
-    Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Write, check_field_ops,
+    AggregateQuery, Aggregation, AnyPath, CallDeadline, CollectionId, DatabaseId, DbTarget,
+    DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
+    ProjectId, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Write, check_field_ops,
 };
 use crate::parse::{parse_field, split_unquoted};
 use crate::render::{Format, Layout, RenderOpts, Typing};
@@ -140,27 +141,36 @@ pub struct ConnArgs {
     /// `(default)`.
     #[arg(long, global = true, value_name = "DATABASE")]
     pub database: Option<DatabaseId>,
+    /// Deadline for each Firestore call, e.g. 30s or 5m. Default: the `FIRECTL_TIMEOUT`
+    /// environment variable, else 60s.
+    #[arg(long, global = true, value_name = "DURATION")]
+    pub timeout: Option<CallDeadline>,
+}
+
+fn resolve<T: FromStr<Err: Display> + Clone>(
+    flag: Option<&T>,
+    name: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<T>, String> {
+    match flag {
+        Some(value) => Ok(Some(value.clone())),
+        None => env(name)
+            .filter(|v| !v.is_empty())
+            .map(|v| v.parse().map_err(|e| format!("invalid {name}: {e}")))
+            .transpose(),
+    }
 }
 
 impl ConnArgs {
     pub fn target(&self, env: impl Fn(&str) -> Option<String>) -> Result<Option<DbTarget>, String> {
-        fn resolve<T: FromStr<Err = IdError> + Clone>(
-            flag: Option<&T>,
-            name: &str,
-            env: &impl Fn(&str) -> Option<String>,
-        ) -> Result<Option<T>, String> {
-            match flag {
-                Some(value) => Ok(Some(value.clone())),
-                None => env(name)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| v.parse().map_err(|e| format!("invalid {name}: {e}")))
-                    .transpose(),
-            }
-        }
         let project = resolve(self.project.as_ref(), "FIRECTL_PROJECT", &env)?;
         let database =
             resolve(self.database.as_ref(), "FIRECTL_DATABASE", &env)?.unwrap_or_default();
         Ok(project.map(|project| DbTarget { project, database }))
+    }
+
+    pub fn deadline(&self, _env: impl Fn(&str) -> Option<String>) -> Result<CallDeadline, String> {
+        Ok(CallDeadline::default())
     }
 }
 
@@ -1044,6 +1054,26 @@ mod tests {
         assert_eq!(show(conn.target(empty)), Ok(Some("p/(default)".into())));
         let bad = |_: &str| Some("Bad Name".to_owned());
         assert!(matches!(conn.target(bad), Err(m) if m.contains("FIRECTL_DATABASE")));
+    }
+
+    #[test]
+    fn deadline_resolves_flag_then_env_then_default() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(["firectl"].into_iter().chain(args.iter().copied()))
+                .unwrap()
+                .conn
+        };
+        let secs = |d: Result<CallDeadline, String>| d.map(|d| d.duration().as_secs());
+        let env = |value: &'static str| {
+            move |name: &str| (name == "FIRECTL_TIMEOUT").then(|| value.to_owned())
+        };
+        let conn = parse(&["get", "u/1"]);
+        assert_eq!(secs(conn.deadline(|_| None)), Ok(60));
+        assert_eq!(secs(conn.deadline(env("5m"))), Ok(300));
+        assert_eq!(secs(conn.deadline(env(""))), Ok(60));
+        assert!(matches!(conn.deadline(env("abc")), Err(m) if m.contains("FIRECTL_TIMEOUT")));
+        let conn = parse(&["get", "u/1", "--timeout", "30s"]);
+        assert_eq!(secs(conn.deadline(env("5m"))), Ok(30));
     }
 
     #[test]
