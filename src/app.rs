@@ -1,10 +1,11 @@
+use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CollectionId, DbTarget, DocPath, Document, FieldPath, IndexAdvice,
-    Limit, Query, Write, required_index,
+    AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldPath,
+    IndexAdvice, Limit, Query, Write, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -106,14 +107,25 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .map_err(AppError::Gateway)?
             .map(Output::Document)
             .ok_or(AppError::NotFound(p)),
-        Cleared::Query(q) => fs
-            .query(&q, None)
-            .await
-            .map(|docs| Output::Documents {
+        Cleared::Query(q) => {
+            let docs = if q.limit.is_none() {
+                let mut docs = Vec::new();
+                let ControlFlow::Continue(()) = scan(fs, &q, Limit::PAGE, |page| {
+                    docs.extend(page);
+                    ControlFlow::<Infallible>::Continue(())
+                })
+                .await?;
+                docs
+            } else {
+                fs.query(&q, None)
+                    .await
+                    .map_err(|e| index_error(e, || required_index(&q)))?
+            };
+            Ok(Output::Documents {
                 docs,
-                select: q.select.clone(),
+                select: q.select,
             })
-            .map_err(|e| index_error(e, || required_index(&q))),
+        }
         Cleared::Aggregate(a) => fs
             .aggregate(&a)
             .await
@@ -134,12 +146,43 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
 
 /// Reads the result of `q` page by page, until the last page or until `on_page` breaks.
 pub async fn scan<F: Firestore, B>(
-    _fs: &F,
-    _q: &Query,
-    _page_size: Limit,
-    _on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
+    fs: &F,
+    q: &Query,
+    page_size: Limit,
+    mut on_page: impl FnMut(Vec<Document>) -> ControlFlow<B>,
 ) -> Result<ControlFlow<B>, AppError> {
-    Ok(ControlFlow::Continue(()))
+    let mut page = Query {
+        order: q.scan_order(),
+        limit: Some(page_size),
+        ..q.clone()
+    };
+    let mut after = None;
+    loop {
+        let docs = fs
+            .query(&page, after.as_ref())
+            .await
+            .map_err(|e| index_error(e, || required_index(q)))?;
+        let full = usize::try_from(page_size.get()).is_ok_and(|size| docs.len() >= size);
+        // Only a full page is followed by a call, so only then is a cursor needed.
+        let next = docs.last().filter(|_| full).map(|last| {
+            Cursor::after(last, &page.order).ok_or_else(|| {
+                AppError::Gateway(GatewayError::Other(format!(
+                    "cannot continue the scan after {}: it lacks an order field",
+                    last.path
+                )))
+            })
+        });
+        if !docs.is_empty()
+            && let ControlFlow::Break(stop) = on_page(docs)
+        {
+            return Ok(ControlFlow::Break(stop));
+        }
+        let Some(next) = next else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        after = Some(next?);
+        page.offset = 0;
+    }
 }
 
 fn index_error(e: GatewayError, advice: impl FnOnce() -> Option<IndexAdvice>) -> AppError {

@@ -140,6 +140,9 @@ impl From<NonZeroU32> for Limit {
 }
 
 impl Limit {
+    /// The page of a scan: a few MB of typical documents, well inside the default call deadline.
+    pub const PAGE: Self = Self(NonZeroU32::new(300).unwrap());
+
     #[must_use]
     pub fn get(self) -> u32 {
         self.0.get()
