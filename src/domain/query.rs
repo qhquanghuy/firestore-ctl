@@ -192,11 +192,17 @@ fn is_inequality(op: Op) -> bool {
 }
 
 impl Query {
+    /// The direction of every order Firestore adds by itself: that of the last explicit one.
+    #[must_use]
+    pub fn implicit_direction(&self) -> Direction {
+        self.order.last().map_or(Direction::Asc, |o| o.direction)
+    }
+
     /// Firestore's implicit order made explicit, as the official SDKs normalise it. The document
     /// name, which ends it, is left to the adapter.
     #[must_use]
     pub fn scan_order(&self) -> Vec<OrderBy> {
-        let direction = self.order.last().map_or(Direction::Asc, |o| o.direction);
+        let direction = self.implicit_direction();
         let implicit = self
             .filters
             .iter()
