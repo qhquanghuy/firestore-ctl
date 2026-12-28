@@ -105,8 +105,8 @@ Environment:
 
 Completion:
   Add `source <(FIRECTL_COMPLETE=zsh firectl)` (or `FIRECTL_COMPLETE=bash`) to your rc file. TAB then
-  completes database ids, and collection ids and field names from the database (needs --project or
-  FIRECTL_PROJECT; answers are cached for 10 minutes in $XDG_CACHE_HOME/firectl).
+  completes database ids, collection and document paths, and field names from the database (needs
+  --project or FIRECTL_PROJECT; answers are cached for 10 minutes in $XDG_CACHE_HOME/firectl).
 
 Output:
   jsonl by default: one compact JSON value per line, on a terminal and in a pipe.
