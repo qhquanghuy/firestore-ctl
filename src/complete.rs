@@ -61,7 +61,47 @@ pub fn collection_completer() -> ArgValueCompleter {
                 &Invocation::from_process(),
                 current,
                 SystemTime::now(),
-                fetch_collections,
+                |target| fetch_below(target, None),
+            ))
+        })
+    })
+}
+
+/// What a path argument takes. A candidate of the other kind ends with `/`, so the shell adds no
+/// space and the path can be typed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// A collection, or a document with `--group`.
+    Collection,
+    Document,
+}
+
+#[must_use]
+pub fn path_completer(kind: PathKind) -> ArgValueCompleter {
+    ArgValueCompleter::new(move |current: &OsStr| {
+        silently(|| {
+            let current = current.to_str()?;
+            Some(path_candidates(
+                &Invocation::from_process(),
+                kind,
+                current,
+                SystemTime::now(),
+                fetch_below,
+            ))
+        })
+    })
+}
+
+#[must_use]
+pub fn group_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(|current: &OsStr| {
+        silently(|| {
+            let current = current.to_str()?;
+            Some(group_candidates(
+                &Invocation::from_process(),
+                current,
+                SystemTime::now(),
+                |target| fetch_below(target, None),
             ))
         })
     })
@@ -331,14 +371,58 @@ fn listed_candidates(
     now: SystemTime,
     fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
 ) -> Vec<CompletionCandidate> {
+    starting_with(listed(inv, cache, name, now, fetch), current)
+}
+
+fn listed(
+    inv: &Invocation,
+    cache: Option<&Cache>,
+    name: &str,
+    now: SystemTime,
+    fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
+) -> Vec<String> {
     let (false, Some(target)) = (inv.detached, &inv.target) else {
         return Vec::new();
     };
     cached(cache, name, now, || fetch(target))
+}
+
+fn starting_with(
+    items: impl IntoIterator<Item = String>,
+    current: &str,
+) -> Vec<CompletionCandidate> {
+    items
         .into_iter()
-        .filter(|id| id.starts_with(current))
+        .filter(|item| item.starts_with(current))
         .map(CompletionCandidate::new)
         .collect()
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "called once path_candidates is real")
+)]
+fn below_cache_name(_parent: Option<&AnyPath>) -> String {
+    String::new()
+}
+
+fn path_candidates(
+    inv: &Invocation,
+    _kind: PathKind,
+    current: &str,
+    now: SystemTime,
+    fetch: impl FnOnce(&DbTarget, Option<&AnyPath>) -> Option<Vec<String>>,
+) -> Vec<CompletionCandidate> {
+    collection_candidates(inv, current, now, |target| fetch(target, None))
+}
+
+fn group_candidates(
+    inv: &Invocation,
+    current: &str,
+    now: SystemTime,
+    fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
+) -> Vec<CompletionCandidate> {
+    collection_candidates(inv, current, now, fetch)
 }
 
 /// zsh hands over the word with the quote it was opened with; the quote is left out of the
@@ -452,10 +536,21 @@ fn field_position(kind: FieldKind, current: &str) -> FieldPosition<'_> {
     }
 }
 
-fn fetch_collections(target: &DbTarget) -> Option<Vec<String>> {
+/// The ids one level below `parent`: the root collections, the subcollections of a document, or a
+/// sample of the documents of a collection.
+fn fetch_below(target: &DbTarget, parent: Option<&AnyPath>) -> Option<Vec<String>> {
     within_deadline(async {
         let fs = grpc::connect(target, CallDeadline::default()).await.ok()?;
-        let ids = fs.list_collections(None).await.ok()?;
+        let document = match parent {
+            None => None,
+            Some(AnyPath::Doc(doc)) => Some(doc),
+            Some(AnyPath::Collection(c)) => {
+                let limit = Limit::from(SAMPLE_SIZE);
+                let docs = fs.list_document_paths(c, limit).await.ok()?;
+                return Some(docs.iter().map(|d| d.id().as_str().to_owned()).collect());
+            }
+        };
+        let ids = fs.list_collections(document).await.ok()?;
         Some(ids.iter().map(ToString::to_string).collect())
     })
 }
@@ -1442,6 +1537,155 @@ mod tests {
             none()
         );
         assert_eq!(lookups.get(), 0);
+    }
+
+    fn invocation_in(dir: &Path, line: &str) -> Invocation {
+        let env = |name: &str| (name == "XDG_CACHE_HOME").then(|| dir.display().to_string());
+        Invocation::new(&words(line), &env)
+    }
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn path_cache_names_are_apart() {
+        let path = |p: &str| p.parse::<AnyPath>().unwrap();
+        let name = |p: &str| below_cache_name(Some(&path(p)));
+        assert_eq!(below_cache_name(None), "collections");
+        assert_eq!(name("users/u1"), "collections-d-users%2Fu1");
+        assert_eq!(name("users"), "docs-c-users");
+        let parents = [
+            "users",
+            "users/u1",
+            "users/u1/orders",
+            "users/u1/orders/o1",
+            "a-b",
+            "a/b/c",
+        ]
+        .map(path);
+        let fields = parents.iter().filter_map(|parent| match parent {
+            AnyPath::Collection(c) => Some(fields_cache_name(&Scope::Collection(c.clone()))),
+            AnyPath::Doc(_) => None,
+        });
+        let names = parents
+            .iter()
+            .map(|parent| below_cache_name(Some(parent)))
+            .chain([below_cache_name(None), "groups-seen".to_owned()])
+            .chain(fields)
+            .collect_vec();
+        assert_eq!(names.iter().unique().count(), names.len(), "{names:?}");
+    }
+
+    #[test]
+    fn paths_complete_one_level_below_what_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = invocation_in(dir.path(), "firectl --project p get");
+        let cache = inv.cache().unwrap();
+        cache.write("collections", at(100), &found(&["users", "shops"]));
+        cache.write("docs-c-users", at(100), &found(&["u1", "u2"]));
+        cache.write(
+            "collections-d-users%2Fu1",
+            at(100),
+            &found(&["orders", "notes"]),
+        );
+        // Everything is in the cache or names no path: a lookup is a bug.
+        let lookups = Cell::new(0);
+        let offered = |inv: &Invocation, kind, typed| {
+            values(&path_candidates(inv, kind, typed, at(200), |_, _| {
+                lookups.set(lookups.get() + 1);
+                None
+            }))
+        };
+        let document = |typed| offered(&inv, PathKind::Document, typed);
+        assert_eq!(document(""), ["users/", "shops/"]);
+        assert_eq!(document("us"), ["users/"]);
+        assert_eq!(document("users/"), ["users/u1", "users/u2"]);
+        assert_eq!(document("users/u"), ["users/u1", "users/u2"]);
+        assert_eq!(document("users/u2"), ["users/u2"]);
+        assert_eq!(
+            document("users/u1/"),
+            ["users/u1/orders/", "users/u1/notes/"]
+        );
+        assert_eq!(document("users/u1/n"), ["users/u1/notes/"]);
+        assert_eq!(document("/users/"), ["/users/u1", "/users/u2"]);
+        let collection = |typed| offered(&inv, PathKind::Collection, typed);
+        assert_eq!(collection("us"), ["users"]);
+        assert_eq!(collection("users/"), ["users/u1/", "users/u2/"]);
+        assert_eq!(
+            collection("users/u1/"),
+            ["users/u1/orders", "users/u1/notes"]
+        );
+        for typed in ["users//", "__x__/", "/us"] {
+            assert_eq!(document(typed), none(), "{typed}");
+        }
+        let detached = Invocation {
+            detached: true,
+            ..invocation_in(dir.path(), "firectl --project p get")
+        };
+        let no_project = invocation_in(dir.path(), "firectl get");
+        for other in [detached, no_project] {
+            assert_eq!(offered(&other, PathKind::Document, "users/"), none());
+        }
+        assert_eq!(lookups.get(), 0);
+    }
+
+    #[test]
+    fn a_path_cache_miss_looks_up_below_the_typed_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = invocation_in(dir.path(), "firectl --project p --database d get");
+        let seen = std::cell::RefCell::new(Vec::new());
+        for typed in ["users/u1/o", "users/u1/o", "users/", ""] {
+            path_candidates(&inv, PathKind::Document, typed, at(5), |target, parent| {
+                let parent = parent.map_or_else(|| "root".to_owned(), ToString::to_string);
+                seen.borrow_mut()
+                    .push(format!("{}/{} {parent}", target.project, target.database));
+                Some(vec!["x".to_owned()])
+            });
+        }
+        assert_eq!(*seen.borrow(), ["p/d users/u1", "p/d users", "p/d root"]);
+    }
+
+    #[test]
+    fn groups_seen_below_documents_are_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let inv = invocation_in(dir.path(), "firectl --project p query");
+        inv.cache()
+            .unwrap()
+            .write("collections", at(100), &found(&["orders", "shops"]));
+        // The groups offered, and how often they were looked up.
+        let groups = |inv: &Invocation, typed, secs, answer: Option<&[&str]>| {
+            let lookups = Cell::new(0);
+            let offered = values(&group_candidates(inv, typed, at(secs), |_| {
+                lookups.set(lookups.get() + 1);
+                answer.map(owned)
+            }));
+            (offered, lookups.get())
+        };
+        assert_eq!(
+            groups(&inv, "", 200, None),
+            (owned(&["orders", "shops"]), 0)
+        );
+
+        let below = Cell::new(0);
+        path_candidates(&inv, PathKind::Collection, "shops/s1/", at(200), |_, _| {
+            below.set(below.get() + 1);
+            Some(owned(&["stalls", "orders"]))
+        });
+        assert_eq!(below.get(), 1);
+        assert_eq!(
+            groups(&inv, "", 300, None),
+            (owned(&["orders", "shops", "stalls"]), 0)
+        );
+        assert_eq!(groups(&inv, "st", 300, None), (owned(&["stalls"]), 0));
+
+        let other = invocation_in(dir.path(), "firectl --project p --database other query");
+        assert_eq!(groups(&other, "", 300, None), (none(), 1));
+
+        assert_eq!(
+            groups(&inv, "", 200 + 601, Some(&["orders", "shops"])),
+            (owned(&["orders", "shops"]), 1)
+        );
     }
 
     #[test]

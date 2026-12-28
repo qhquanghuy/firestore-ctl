@@ -13,7 +13,10 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Request};
 use crate::codec::typed_json::{self, Envelope, Input};
-use crate::complete::{FieldKind, collection_completer, database_completer, field_completer};
+use crate::complete::{
+    FieldKind, PathKind, collection_completer, database_completer, field_completer,
+    group_completer, path_completer,
+};
 use crate::domain::{
     AggregateQuery, Aggregation, AnyPath, CallDeadline, CollectionId, DatabaseId, DbTarget,
     DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
@@ -320,10 +323,10 @@ impl FromStr for FieldList {
 pub struct Selection {
     /// Collection to read, e.g. `users` or `users/u1/orders`. With --group: optionally
     /// a document, to search only below it.
-    #[arg(value_name = "PATH", required_unless_present = "group", add = collection_completer())]
+    #[arg(value_name = "PATH", required_unless_present = "group", add = path_completer(PathKind::Collection))]
     path: Option<AnyPath>,
     /// Read every collection with this id at any depth (a bare id like `orders`).
-    #[arg(long, value_name = "COLLECTION_ID", add = collection_completer())]
+    #[arg(long, value_name = "COLLECTION_ID", add = group_completer())]
     group: Option<CollectionId>,
     /// Condition `<field> <op> <value>`, e.g. --where 'age >= 18'; repeat for AND. Quote the
     /// whole filter. Operators: == != < <= > >= in not-in array-contains
@@ -378,6 +381,7 @@ pub enum Cmd {
     #[command(after_long_help = SEE_ROOT_HELP)]
     Get {
         /// Document path, e.g. `users/u1`.
+        #[arg(add = path_completer(PathKind::Document))]
         path: DocPath,
     },
     /// List documents of a collection. At most 100 unless --limit or --all.
@@ -425,6 +429,7 @@ pub enum Cmd {
     #[command(after_long_help = SEE_ROOT_HELP)]
     Collections {
         /// Document whose subcollections to list; omit for the root collections.
+        #[arg(add = path_completer(PathKind::Document))]
         parent: Option<DocPath>,
     },
     /// List the composite indexes of a collection id.
@@ -442,6 +447,7 @@ pub enum Cmd {
     #[command(after_long_help = SEE_ROOT_HELP)]
     Set {
         /// Document path, e.g. `users/u1`.
+        #[arg(add = path_completer(PathKind::Document))]
         path: DocPath,
         /// JSON (typed, see `firectl --help`): inline, `@file.json`, or `-` for stdin.
         #[arg(long, value_name = "JSON|@FILE|-")]
@@ -468,6 +474,7 @@ pub enum Cmd {
     #[command(after_long_help = SEE_ROOT_HELP)]
     Update {
         /// Document path, e.g. `users/u1`.
+        #[arg(add = path_completer(PathKind::Document))]
         path: DocPath,
         /// `f=v` sets a field; `f+=v` ARRAY-UNION (adds v to an array); `f-=v` ARRAY-REMOVE
         /// (removes v from an array); not numeric increments. Repeat for several changes.
@@ -492,6 +499,7 @@ pub enum Cmd {
     #[command(after_long_help = SEE_ROOT_HELP)]
     Delete {
         /// Document path, e.g. `users/u1`.
+        #[arg(add = path_completer(PathKind::Document))]
         path: DocPath,
         /// Only delete if the document's _updateTime is exactly this.
         #[arg(long, value_name = "UPDATE_TIME")]

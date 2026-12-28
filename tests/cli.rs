@@ -858,6 +858,39 @@ fn cached_collections_are_offered_by_prefix() {
 }
 
 #[test]
+fn cached_paths_are_offered_for_every_path_argument() {
+    let cache = seeded_cache(&["users", "orders"], &[]);
+    let db = cache
+        .path()
+        .join("firectl/p/(default)/emulator-127%2E0%2E0%2E1%3A1");
+    let below: [(&str, &[&str]); 3] = [
+        ("docs-c-users", &["u1", "u2"]),
+        ("collections-d-users%2Fu1", &["orders"]),
+        ("groups-seen", &["stalls"]),
+    ];
+    for (name, ids) in below {
+        std::fs::write(db.join(format!("{name}.json")), cache_entry(ids)).unwrap();
+    }
+    let offered = |words: &[&str]| {
+        let words = [&["firectl", "--project", "p"], words].concat();
+        candidates_of(completion_cached(&cache, &words, None))
+    };
+    assert_eq!(offered(&["get", "us"]), ["users/"]);
+    assert_eq!(offered(&["get", "users/"]), ["users/u1", "users/u2"]);
+    assert_eq!(offered(&["set", "users/u1/"]), ["users/u1/orders/"]);
+    assert_eq!(offered(&["update", "users/u"]), ["users/u1", "users/u2"]);
+    assert_eq!(offered(&["delete", "users/u2"]), ["users/u2"]);
+    assert_eq!(
+        offered(&["collections", "users/"]),
+        ["users/u1", "users/u2"]
+    );
+    assert_eq!(offered(&["query", "users/u1/"]), ["users/u1/orders"]);
+    assert_eq!(offered(&["count", "users/"]), ["users/u1/", "users/u2/"]);
+    assert_eq!(offered(&["query", "--group", "s"]), ["stalls"]);
+    assert_eq!(offered(&["get", "users/u1/orders/"]), Vec::<String>::new());
+}
+
+#[test]
 fn cached_databases_are_offered_for_the_database_flag() {
     let cache = tempfile::tempdir().unwrap();
     let project = cache.path().join("firectl/p");
