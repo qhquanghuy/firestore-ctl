@@ -152,6 +152,37 @@ fn help_documents_start_after() {
 }
 
 #[test]
+fn help_documents_dry_run() {
+    firectl().arg("--help").assert().success().stdout(
+        contains("Previewing writes (--dry-run")
+            .and(contains("writes nothing"))
+            .and(contains("exit 5"))
+            .and(contains("FIRECTL_WRITABLE").not()),
+    );
+    for sub in ["set", "update", "delete"] {
+        firectl()
+            .args([sub, "--help"])
+            .assert()
+            .success()
+            .stdout(
+                contains("--dry-run")
+                    .and(contains("writes nothing"))
+                    .and(contains("FIRECTL_WRITABLE").not()),
+            );
+    }
+    // The shared --format line names --dry-run, so `get` is checked for the flag itself.
+    firectl()
+        .args(["get", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("writes nothing").not());
+    firectl()
+        .args(["--project", "p", "get", "users/u1", "--dry-run"])
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([
