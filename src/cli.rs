@@ -2,13 +2,14 @@ use std::convert::Infallible;
 use std::fmt::Display;
 use std::fs;
 use std::io::Read;
+use std::iter;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use itertools::Itertools as _;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Request};
 use crate::codec::typed_json::{self, Envelope, Input};
@@ -18,6 +19,7 @@ use crate::domain::{
     DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
     ProjectId, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Write, check_field_ops,
 };
+use crate::parse::field_op::print_field_op;
 use crate::parse::{parse_field, split_unquoted};
 use crate::render::{Format, Layout, RenderOpts, Typing};
 
@@ -83,6 +85,15 @@ Concurrency:
   uses that time as the guard by itself: get, edit, set fails with exit 5 if the
   document changed meanwhile. --force skips this and writes anyway.
 
+Previewing writes (--dry-run on set, update, delete):
+  Reads the document once and writes nothing; works where writes are disabled.
+  Prints each changed field (~ changed, + added, - removed), whether the write
+  would succeed, and a command that applies exactly this change: it is guarded
+  by the document's _updateTime, so it fails with exit 5 if the document changed
+  (a document that does not exist yet gets a create, which fails with exit 4).
+  A preview that predicts a failure exits with that code (3, 4 or 5).
+  --format json prints one object for scripts.
+
 Environment:
   FIRECTL_PROJECT    default for --project
   FIRECTL_DATABASE   default for --database (otherwise "(default)")
@@ -96,8 +107,9 @@ Completion:
 
 Output:
   jsonl by default: one compact JSON value per line, on a terminal and in a pipe.
-  `get` prints one JSON document instead. JSON is indented on a terminal and
-  compact in a pipe (--pretty, --compact); jsonl is always one line.
+  `get` prints one JSON document instead, and --dry-run a text diff. JSON is
+  indented on a terminal and compact in a pipe (--pretty, --compact); jsonl is
+  always one line.
   --format table|json|jsonl picks another format; --plain drops the type tags.
   `query` stops at 100 documents unless --limit or --all; when it returns exactly 100 by
   default, a note on stderr says there may be more (stdout stays clean).
@@ -120,7 +132,8 @@ Exit codes:
 /// Query Firestore from the command line.
 ///
 /// Reads work everywhere; writes (`set`, `update`, `delete`) work only on databases
-/// the operator has enabled for writing, and fail with exit code 6 otherwise.
+/// the operator has enabled for writing, and fail with exit code 6 otherwise. `--dry-run`
+/// previews a write anywhere.
 #[derive(Debug, Parser)]
 #[command(name = "firectl", version, after_long_help = LONG_HELP)]
 pub struct Cli {
@@ -207,7 +220,7 @@ enum FormatArg {
 #[derive(Debug, Clone, Args)]
 #[command(next_help_heading = "Global options")]
 pub struct OutArgs {
-    /// Output format. Default: jsonl; `get` prints json.
+    /// Output format. Default: jsonl; `get` prints json, `--dry-run` a text diff.
     #[arg(long, global = true, value_enum)]
     format: Option<FormatArg>,
     /// Indent JSON output (`get`, `--format json`; default on a terminal).
@@ -342,6 +355,23 @@ impl Selection {
     }
 }
 
+#[derive(Debug, Clone, Args)]
+pub struct DryRunArg {
+    /// Preview: read the document, print the changes and a command that applies exactly them; writes nothing.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+impl DryRunArg {
+    fn request(&self, w: Write) -> Request {
+        if self.dry_run {
+            Request::Preview(w)
+        } else {
+            Request::Write(w)
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     /// Print one document.
@@ -428,6 +458,8 @@ pub enum Cmd {
         /// merge even if the document changed since it was read.
         #[arg(long, requires = "mode", conflicts_with = "if_unchanged_since")]
         force: bool,
+        #[command(flatten)]
+        preview: DryRunArg,
     },
     /// Change fields of an existing document: --set field=value, field+=v, field-=v.
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -450,6 +482,8 @@ pub enum Cmd {
         /// Only write if the document's _updateTime is exactly this.
         #[arg(long, value_name = "UPDATE_TIME")]
         if_unchanged_since: Option<UpdateTime>,
+        #[command(flatten)]
+        preview: DryRunArg,
     },
     /// Delete a document (fails with exit 3 if it does not exist).
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -459,6 +493,8 @@ pub enum Cmd {
         /// Only delete if the document's _updateTime is exactly this.
         #[arg(long, value_name = "UPDATE_TIME")]
         if_unchanged_since: Option<UpdateTime>,
+        #[command(flatten)]
+        preview: DryRunArg,
     },
     /// Print the line that enables shell completion (add it to your shell's rc file).
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -469,10 +505,13 @@ pub enum Cmd {
 }
 
 impl Cmd {
+    /// A preview is not a write: it only reads.
     #[must_use]
     pub fn is_write(&self) -> bool {
         match self {
-            Self::Set { .. } | Self::Update { .. } | Self::Delete { .. } => true,
+            Self::Set { preview, .. }
+            | Self::Update { preview, .. }
+            | Self::Delete { preview, .. } => !preview.dry_run,
             Self::Get { .. }
             | Self::Query { .. }
             | Self::Count { .. }
@@ -487,13 +526,20 @@ impl Cmd {
     pub(crate) fn default_format(&self) -> Format {
         match self {
             Self::Get { .. } => Format::Json,
+            Self::Set { preview, .. }
+            | Self::Update { preview, .. }
+            | Self::Delete { preview, .. } => {
+                // The table format of a preview is its text diff.
+                if preview.dry_run {
+                    Format::Table
+                } else {
+                    Format::Jsonl
+                }
+            }
             Self::Query { .. }
             | Self::Count { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
-            | Self::Set { .. }
-            | Self::Update { .. }
-            | Self::Delete { .. }
             | Self::Completions { .. } => Format::Jsonl,
         }
     }
@@ -511,6 +557,56 @@ impl Cmd {
             }
         )
     }
+}
+
+/// The inverse of [`Cli::into_request`]: `None` when a field op does not print.
+#[must_use]
+pub fn apply_words(w: &Write, t: &DbTarget) -> Option<Vec<String>> {
+    let path = w.path().to_string();
+    let (verb, args) = match w {
+        Write::Set(s) => {
+            // In an envelope, so a field named like a marker stays a field.
+            let fields: Map<String, Json> = s
+                .data
+                .iter()
+                .map(|(k, v)| (k.clone(), typed_json::value_to_json(v)))
+                .collect();
+            let data = json!({"_path": path, "data": fields}).to_string();
+            let mode = match s.mode {
+                SetMode::Create => None,
+                SetMode::Overwrite(_) => Some("--overwrite".to_owned()),
+                SetMode::Merge(_) => Some("--merge".to_owned()),
+            };
+            let args = ["--data".to_owned(), data].into_iter().chain(mode);
+            ("set", args.collect_vec())
+        }
+        Write::Update(u) => {
+            let ops: Option<Vec<[String; 2]>> = u
+                .ops
+                .iter()
+                .map(|op| print_field_op(op).map(|op| ["--set".to_owned(), op]))
+                .collect();
+            ("update", ops?.concat())
+        }
+        Write::Delete(_) => ("delete", Vec::new()),
+    };
+    let since = w
+        .guard()
+        .map(|time| ["--if-unchanged-since".to_owned(), time.to_string()]);
+    let flags = args.into_iter().chain(since.into_iter().flatten());
+    // A path that starts with `-` would read as a flag. No other word can start with one.
+    let tail = if path.starts_with('-') {
+        flags.chain(["--".to_owned(), path]).collect_vec()
+    } else {
+        iter::once(path).chain(flags).collect_vec()
+    };
+    let head = [
+        "firectl".to_owned(),
+        format!("--project={}", t.project),
+        format!("--database={}", t.database),
+        verb.to_owned(),
+    ];
+    Some(head.into_iter().chain(tail).collect())
 }
 
 #[must_use]
@@ -625,7 +721,7 @@ fn aggregations(
     if let Some(e) = duplicate("sum", &sum).or_else(|| duplicate("avg", &avg)) {
         return Err(e);
     }
-    let all = std::iter::once(Aggregation::Count)
+    let all = iter::once(Aggregation::Count)
         .chain(sum.into_iter().map(Aggregation::Sum))
         .chain(avg.into_iter().map(Aggregation::Avg))
         .collect_vec();
@@ -681,6 +777,7 @@ impl Cli {
                 merge,
                 if_unchanged_since,
                 force,
+                preview,
             } => {
                 let SetData { fields, read_at } =
                     read_data(data, stdin).and_then(|text| decode_data(&text, &path, merge))?;
@@ -691,7 +788,7 @@ impl Cli {
                     (_, true) => SetMode::Merge(guard),
                     _ => SetMode::Create,
                 };
-                Ok(Request::Write(Write::Set(SetDoc {
+                Ok(preview.request(Write::Set(SetDoc {
                     path,
                     data: fields,
                     mode,
@@ -701,6 +798,7 @@ impl Cli {
                 path,
                 set,
                 if_unchanged_since,
+                preview,
             } => NonEmptyVec::try_from(set)
                 .map_err(|e| AppError::Input(e.to_string()))
                 .and_then(|ops| {
@@ -708,7 +806,7 @@ impl Cli {
                     Ok(ops)
                 })
                 .map(|ops| {
-                    Request::Write(Write::Update(UpdateDoc {
+                    preview.request(Write::Update(UpdateDoc {
                         path,
                         ops,
                         guard: guard(if_unchanged_since),
@@ -717,7 +815,8 @@ impl Cli {
             Cmd::Delete {
                 path,
                 if_unchanged_since,
-            } => Ok(Request::Write(Write::Delete(DeleteDoc {
+                preview,
+            } => Ok(preview.request(Write::Delete(DeleteDoc {
                 path,
                 guard: guard(if_unchanged_since),
             }))),
@@ -732,8 +831,10 @@ impl Cli {
 mod tests {
     use std::io::{Cursor, empty};
 
+    use proptest::prelude::*;
+
     use super::*;
-    use crate::domain::{Fields, Value};
+    use crate::domain::{Fields, Value, arb};
 
     fn request(args: &[&str]) -> Result<Request, AppError> {
         request_with_stdin(args, "")
@@ -1231,6 +1332,140 @@ mod tests {
             &["completions", "bash"],
         ] {
             assert_eq!(default(args), Format::Jsonl, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_guarded_write_prints_as_a_command_that_parses_back() {
+        let at = "2026-11-20T10:00:00.123456Z";
+        let guard = Guard::UnchangedSince(at.parse().unwrap());
+        let target = |project: &str, database: &str| DbTarget {
+            project: project.parse().unwrap(),
+            database: database.parse().unwrap(),
+        };
+        let here = target("p", "d");
+        let words = |w: &Write, t: &DbTarget| apply_words(w, t).unwrap_or_default();
+        let printed = |expected: &[&str]| {
+            ["firectl", "--project=p", "--database=d"]
+                .iter()
+                .chain(expected)
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let update = Write::Update(UpdateDoc {
+            path: "users/u1".parse().unwrap(),
+            ops: NonEmptyVec::try_from(vec![
+                "plan=pro".parse().unwrap(),
+                "tags+=beta".parse().unwrap(),
+            ])
+            .unwrap(),
+            guard,
+        });
+        assert_eq!(
+            words(&update, &here),
+            printed(&[
+                "update",
+                "users/u1",
+                "--set",
+                "plan=pro",
+                "--set",
+                "tags+=beta",
+                "--if-unchanged-since",
+                at
+            ])
+        );
+
+        let set = |fields: Fields, mode| {
+            Write::Set(SetDoc {
+                path: "users/new".parse().unwrap(),
+                data: fields,
+                mode,
+            })
+        };
+        let named = Fields::from([("name".to_owned(), Value::from("Ann"))]);
+        assert_eq!(
+            words(&set(named, SetMode::Create), &here),
+            printed(&[
+                "set",
+                "users/new",
+                "--data",
+                r#"{"_path":"users/new","data":{"name":"Ann"}}"#
+            ])
+        );
+        let delete = |path: &str, guard| {
+            Write::Delete(DeleteDoc {
+                path: path.parse().unwrap(),
+                guard,
+            })
+        };
+        assert_eq!(
+            words(&delete("users/u1", guard), &here),
+            printed(&["delete", "users/u1", "--if-unchanged-since", at])
+        );
+        let marker = Fields::from([("_updateTime".to_owned(), Value::from(at))]);
+        let overwrite = set(marker, SetMode::Overwrite(Guard::None));
+        let back =
+            Cli::try_parse_from(words(&overwrite, &here)).map(|cli| cli.into_request(empty()));
+        assert!(
+            matches!(&back, Ok(Ok(Request::Write(w))) if *w == overwrite),
+            "{back:?}"
+        );
+        assert_eq!(
+            words(&delete("-c/d", Guard::None), &target("-p", "-d")),
+            [
+                "firectl",
+                "--project=-p",
+                "--database=-d",
+                "delete",
+                "--",
+                "-c/d"
+            ]
+        );
+
+        proptest!(arb::config(), |(w in arb::write(), t in arb::db_target())| {
+            let words = apply_words(&w, &t);
+            prop_assert!(words.is_some(), "not printed: {:?}", w);
+            let words = words.unwrap_or_default();
+            let cli = Cli::try_parse_from(&words);
+            prop_assert!(cli.is_ok(), "{:?}: {:?}", words, cli);
+            if let Ok(cli) = cli {
+                prop_assert_eq!(cli.conn.target(|_| None), Ok(Some(t)));
+                let request = cli.into_request(empty());
+                prop_assert!(
+                    matches!(&request, Ok(Request::Write(back)) if arb::same_write(back, &w)),
+                    "{:?} gave {:?}",
+                    words,
+                    request
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_dry_run_is_a_read_that_prints_text() {
+        for line in [
+            &["update", "u/1", "--set", "a=1"][..],
+            &["set", "u/1", "--data", "{}", "--merge"],
+            &["delete", "u/1"],
+        ] {
+            let dry: Vec<&str> = line.iter().copied().chain(["--dry-run"]).collect();
+            let (preview, real) = (parsed(&dry).cmd, parsed(line).cmd);
+            assert_eq!(
+                (preview.is_write(), preview.default_format()),
+                (false, Format::Table),
+                "{dry:?}"
+            );
+            assert_eq!(
+                (real.is_write(), real.default_format()),
+                (true, Format::Jsonl),
+                "{line:?}"
+            );
+            let written = request(line).unwrap();
+            let Request::Write(w) = written else {
+                panic!("{line:?} is not a write")
+            };
+            assert_eq!(request(&dry).unwrap(), Request::Preview(w), "{dry:?}");
         }
     }
 

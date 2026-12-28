@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use super::token::{print_list, print_token};
 use super::{ParseError, parse_field, parse_token, split_around, unquoted};
 use crate::domain::{FieldOp, FieldPath, Value};
 
@@ -43,6 +44,29 @@ impl FromStr for FieldOp {
             Kind::Remove => Self::ArrayRemove(field, elements(s, text, value)?),
             Kind::Set => Self::Set(field, value),
         })
+    }
+}
+
+/// The inverse of [`FieldOp::from_str`]: `None` when a value does not print.
+#[must_use]
+pub fn print_field_op(op: &FieldOp) -> Option<String> {
+    match op {
+        FieldOp::Set(field, v) => print_token(v).map(|value| format!("{field}={value}")),
+        FieldOp::ArrayUnion(field, items) => {
+            print_elements(items).map(|value| format!("{field}+={value}"))
+        }
+        FieldOp::ArrayRemove(field, items) => {
+            print_elements(items).map(|value| format!("{field}-={value}"))
+        }
+    }
+}
+
+fn print_elements(items: &[Value]) -> Option<String> {
+    match items {
+        // A lone array would read back as its elements.
+        [] | [Value::Array(_)] => None,
+        [one] => print_token(one),
+        many => print_list(many),
     }
 }
 
@@ -99,6 +123,33 @@ mod tests {
 
     fn op(s: &str) -> FieldOp {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_printed_field_op_parses_back_to_itself() {
+        for written in [
+            "plan=pro",
+            "tags+=beta",
+            "tags-=[a, b]",
+            "`my-field`=3",
+            "note=\"a=b\"",
+            "r+=ref:c/a,b",
+        ] {
+            assert_eq!(print_field_op(&op(written)).as_deref(), Some(written));
+        }
+        let comma = Value::Ref("c/a,b".parse().unwrap());
+        for unwritable in [
+            FieldOp::ArrayUnion(fp("tags"), vec![]),
+            FieldOp::ArrayUnion(fp("r"), vec![comma, Value::Int(1)]),
+            FieldOp::ArrayUnion(fp("x"), vec![Value::Array(vec!["a".into()])]),
+        ] {
+            assert_eq!(print_field_op(&unwritable), None, "{unwritable:?}");
+        }
+        proptest!(arb::config(), |(op in arb::field_op())| {
+            let printed = print_field_op(&op);
+            prop_assert!(printed.is_some(), "not printed: {:?}", op);
+            prop_assert_eq!(printed.unwrap_or_default().parse::<FieldOp>(), Ok(op));
+        });
     }
 
     #[test]

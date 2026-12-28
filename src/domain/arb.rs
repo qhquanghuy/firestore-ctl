@@ -8,9 +8,11 @@ use proptest::option;
 use proptest::prelude::*;
 use proptest::sample::select;
 
+use super::diff::{agree, agree_fields};
 use super::{
-    CallDeadline, CollectionId, CollectionPath, DbTarget, DocId, DocPath, DocResourceName,
-    Document, FieldPath, Fields, GeoPoint, Timestamp, UpdateTime, Value,
+    CallDeadline, CollectionId, CollectionPath, DbTarget, DeleteDoc, DocId, DocPath,
+    DocResourceName, Document, FieldOp, FieldPath, Fields, GeoPoint, Guard, NonEmptyVec, SetDoc,
+    SetMode, Timestamp, UpdateDoc, UpdateTime, Value, Write, check_field_ops,
 };
 
 // No persistence: the nix build drops `proptest-regressions/`, so a replay file would only hide
@@ -134,15 +136,7 @@ pub(crate) fn update_time() -> impl Strategy<Value = UpdateTime> {
     timestamp().prop_map(UpdateTime::new)
 }
 
-// Typed JSON writes every NaN as `"NaN"`, so a NaN's sign and payload do not survive it; every
-// NaN agrees with every NaN. Any other double, and a geo point's coordinates, agree by bits.
-pub(crate) fn same(a: &Value, b: &Value) -> bool {
-    agree(a, b, nan_or_bits)
-}
-
-pub(crate) fn same_fields(a: &Fields, b: &Fields) -> bool {
-    agree_fields(a, b, nan_or_bits)
-}
+pub(crate) use super::diff::{same, same_fields};
 
 // Protobuf keeps a double as it is, so there a NaN's payload must survive too.
 pub(crate) fn same_bits(a: &Value, b: &Value) -> bool {
@@ -153,42 +147,8 @@ pub(crate) fn same_fields_bits(a: &Fields, b: &Fields) -> bool {
     agree_fields(a, b, bits)
 }
 
-fn nan_or_bits(x: f64, y: f64) -> bool {
-    (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits()
-}
-
 fn bits(x: f64, y: f64) -> bool {
     x.to_bits() == y.to_bits()
-}
-
-fn agree(a: &Value, b: &Value, double: fn(f64, f64) -> bool) -> bool {
-    match (a, b) {
-        (Value::Double(x), Value::Double(y)) => double(*x, *y),
-        (Value::Geo(x), Value::Geo(y)) => double(x.lat(), y.lat()) && double(x.lng(), y.lng()),
-        (Value::Array(xs), Value::Array(ys)) => {
-            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| agree(x, y, double))
-        }
-        (Value::Map(xs), Value::Map(ys)) => agree_fields(xs, ys, double),
-        (Value::Double(_) | Value::Geo(_) | Value::Array(_) | Value::Map(_), _) => false,
-        (
-            Value::Null
-            | Value::Bool(_)
-            | Value::Int(_)
-            | Value::String(_)
-            | Value::Timestamp(_)
-            | Value::Bytes(_)
-            | Value::Ref(_)
-            | Value::ForeignRef(_),
-            _,
-        ) => a == b,
-    }
-}
-
-fn agree_fields(a: &Fields, b: &Fields, double: fn(f64, f64) -> bool) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|((ka, x), (kb, y))| ka == kb && agree(x, y, double))
 }
 
 // The target the protobuf properties fix; `foreign_ref` never lands in it, because a name inside
@@ -354,6 +314,48 @@ pub(crate) fn value() -> BoxedStrategy<Value> {
     value_at(3)
 }
 
+// The leaves a `--set` token can write; the value of a field op is trimmed, so a reference must
+// not end with whitespace.
+fn token_leaf(refs: impl Strategy<Value = DocPath> + 'static) -> BoxedStrategy<Value> {
+    let trimmed = refs.prop_filter("a reference without trailing whitespace", |p| {
+        !p.to_string().ends_with(char::is_whitespace)
+    });
+    prop_oneof![
+        1 => Just(Value::Null),
+        1 => any::<bool>().prop_map(Value::Bool),
+        2 => int().prop_map(Value::Int),
+        2 => double().prop_filter("finite", |d| d.is_finite()).prop_map(Value::Double),
+        4 => text().prop_map(Value::String),
+        1 => timestamp().prop_map(Value::Timestamp),
+        3 => trimmed.prop_map(Value::Ref),
+    ]
+    .boxed()
+}
+
+// A list splits on `,` and refuses a stray `"`, and a reference cannot be quoted.
+fn array_element() -> BoxedStrategy<Value> {
+    token_leaf(doc_path().prop_filter("a reference a list can hold", |p| {
+        !p.to_string().contains([',', '"'])
+    }))
+}
+
+pub(crate) fn token_value() -> BoxedStrategy<Value> {
+    prop_oneof![
+        6 => token_leaf(doc_path()),
+        1 => vec(array_element(), 0..=4).prop_map(Value::Array),
+    ]
+    .boxed()
+}
+
+pub(crate) fn field_op() -> impl Strategy<Value = FieldOp> {
+    let elements = || vec(array_element(), 1..=4);
+    prop_oneof![
+        (field_path(), token_value()).prop_map(|(f, v)| FieldOp::Set(f, v)),
+        (field_path(), elements()).prop_map(|(f, xs)| FieldOp::ArrayUnion(f, xs)),
+        (field_path(), elements()).prop_map(|(f, xs)| FieldOp::ArrayRemove(f, xs)),
+    ]
+}
+
 // One level shallower than `value`: a document's `data` is itself a map.
 pub(crate) fn fields() -> BoxedStrategy<Fields> {
     entries(value_at(2))
@@ -365,6 +367,49 @@ pub(crate) fn document() -> impl Strategy<Value = Document> {
         update_time,
         data,
     })
+}
+
+fn guard() -> impl Strategy<Value = Guard> {
+    prop_oneof![
+        Just(Guard::None),
+        update_time().prop_map(Guard::UnchangedSince),
+    ]
+}
+
+pub(crate) fn write() -> impl Strategy<Value = Write> {
+    let mode = prop_oneof![
+        Just(SetMode::Create),
+        guard().prop_map(SetMode::Overwrite),
+        guard().prop_map(SetMode::Merge),
+    ];
+    let ops = vec(field_op(), 1..=4).prop_filter_map("non-overlapping field ops", |ops| {
+        NonEmptyVec::try_from(ops)
+            .ok()
+            .filter(|ops| check_field_ops(ops).is_ok())
+    });
+    prop_oneof![
+        (doc_path(), fields(), mode).prop_map(|(path, data, mode)| Write::Set(SetDoc {
+            path,
+            data,
+            mode
+        })),
+        (doc_path(), ops, guard()).prop_map(|(path, ops, guard)| Write::Update(UpdateDoc {
+            path,
+            ops,
+            guard
+        })),
+        (doc_path(), guard()).prop_map(|(path, guard)| Write::Delete(DeleteDoc { path, guard })),
+    ]
+}
+
+// Set data can hold a NaN, which `==` never equals.
+pub(crate) fn same_write(a: &Write, b: &Write) -> bool {
+    match (a, b) {
+        (Write::Set(a), Write::Set(b)) => {
+            a.path == b.path && a.mode == b.mode && same_fields(&a.data, &b.data)
+        }
+        (Write::Set(_) | Write::Update(_) | Write::Delete(_), _) => a == b,
+    }
 }
 
 // Under a minute, whole minutes, and more seconds than a `u32` holds.
@@ -803,6 +848,121 @@ mod tests {
         reaches(&secs, "under a minute", |s| *s < 60);
         reaches(&secs, "whole minutes", |s| s % 60 == 0);
         reaches(&secs, "beyond u32 seconds", |s| *s > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn token_values_reach_their_classes() {
+        let values = sample(&token_value());
+        let bare = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphabetic() || "_./@-".contains(c))
+        };
+        reaches(&values, "null", |v| matches!(v, Value::Null));
+        reaches(&values, "bool", |v| matches!(v, Value::Bool(_)));
+        reaches(&values, "int", |v| matches!(v, Value::Int(_)));
+        reaches(&values, "double", |v| matches!(v, Value::Double(_)));
+        reaches(
+            &values,
+            "bare string",
+            |v| matches!(v, Value::String(s) if bare(s)),
+        );
+        reaches(
+            &values,
+            "quoted string",
+            |v| matches!(v, Value::String(s) if !bare(s)),
+        );
+        reaches(&values, "timestamp", |v| matches!(v, Value::Timestamp(_)));
+        reaches(&values, "ref", |v| matches!(v, Value::Ref(_)));
+        reaches(
+            &values,
+            "ref with a space in an id",
+            |v| matches!(v, Value::Ref(p) if p.to_string().contains(' ')),
+        );
+        reaches(
+            &values,
+            "array",
+            |v| matches!(v, Value::Array(xs) if !xs.is_empty()),
+        );
+    }
+
+    #[test]
+    fn field_ops_reach_their_classes() {
+        let ops = sample(&field_op());
+        reaches(&ops, "set", |op| matches!(op, FieldOp::Set(..)));
+        reaches(
+            &ops,
+            "union of one",
+            |op| matches!(op, FieldOp::ArrayUnion(_, xs) if xs.len() == 1),
+        );
+        reaches(
+            &ops,
+            "union of several",
+            |op| matches!(op, FieldOp::ArrayUnion(_, xs) if xs.len() > 1),
+        );
+        reaches(
+            &ops,
+            "remove of one",
+            |op| matches!(op, FieldOp::ArrayRemove(_, xs) if xs.len() == 1),
+        );
+        reaches(
+            &ops,
+            "remove of several",
+            |op| matches!(op, FieldOp::ArrayRemove(_, xs) if xs.len() > 1),
+        );
+    }
+
+    #[test]
+    fn writes_reach_their_classes() {
+        let writes = sample(&write());
+        let set =
+            |mode: fn(SetMode) -> bool| move |w: &Write| matches!(w, Write::Set(s) if mode(s.mode));
+        reaches(&writes, "create", set(|m| m == SetMode::Create));
+        reaches(
+            &writes,
+            "unguarded overwrite",
+            set(|m| m == SetMode::Overwrite(Guard::None)),
+        );
+        reaches(
+            &writes,
+            "guarded overwrite",
+            set(|m| matches!(m, SetMode::Overwrite(Guard::UnchangedSince(_)))),
+        );
+        reaches(
+            &writes,
+            "unguarded merge",
+            set(|m| m == SetMode::Merge(Guard::None)),
+        );
+        reaches(
+            &writes,
+            "guarded merge",
+            set(|m| matches!(m, SetMode::Merge(Guard::UnchangedSince(_)))),
+        );
+        reaches(
+            &writes,
+            "update of one field",
+            |w| matches!(w, Write::Update(u) if u.ops.iter().count() == 1),
+        );
+        reaches(
+            &writes,
+            "update of several fields",
+            |w| matches!(w, Write::Update(u) if u.ops.iter().count() > 1),
+        );
+        reaches(
+            &writes,
+            "guarded update",
+            |w| matches!(w, Write::Update(u) if u.guard != Guard::None),
+        );
+        reaches(
+            &writes,
+            "unguarded delete",
+            |w| matches!(w, Write::Delete(d) if d.guard == Guard::None),
+        );
+        reaches(
+            &writes,
+            "guarded delete",
+            |w| matches!(w, Write::Delete(d) if d.guard != Guard::None),
+        );
     }
 
     #[test]

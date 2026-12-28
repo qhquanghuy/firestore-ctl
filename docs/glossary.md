@@ -67,6 +67,10 @@ Add a term here before introducing a new concept; rename code when a term change
 | implicit guard | Guard taken from a full document's `_updateTime` on `set --overwrite/--merge`; `--force` skips it. | cli.rs |
 | precondition | Firestore's own term (`exists` / `update_time`); a guard is sent as a precondition. Use "guard" for firectl's concept. | grpc/to_proto.rs |
 | written | Result of a write: `Updated(UpdateTime)` or `Deleted`. | `Written` (port.rs) |
+| preview | `--dry-run` on `set`, `update`, `delete`: one read, the field changes, the predicted outcome and exit code, and the guarded command; writes nothing. | `Preview` (app.rs) |
+| field change | One field's value before and after a write; a missing side means the field is absent. | `Change` (domain/diff.rs) |
+| refusal | Why Firestore would refuse a write, given the document: missing (exit 3), exists (4), changed (5). | `Refusal` (domain/write.rs) |
+| guarded command | The command a preview prints: the same write, guarded by the document's update time (a create when the document does not exist yet), so it makes exactly the previewed change or fails. | `Plan` (domain/write.rs), `apply_words` (cli.rs) |
 
 ## Safety
 

@@ -30,6 +30,51 @@ pub fn parse_token(s: &str) -> Result<Value, ParseError> {
     }
 }
 
+/// The inverse of [`parse_token`]: `None` for a value no `--set` token writes.
+#[must_use]
+pub fn print_token(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => Some("null".to_owned()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Int(i) => Some(i.to_string()),
+        Value::Double(d) => d.is_finite().then(|| format!("{d:e}")),
+        Value::String(s) => Some(print_string(s)),
+        Value::Timestamp(t) => Some(format!("ts:{t}")),
+        // The value of a field op is trimmed.
+        Value::Ref(p) => Some(p.to_string())
+            .filter(|p| !p.ends_with(char::is_whitespace))
+            .map(|p| format!("ref:{p}")),
+        Value::Array(items) => print_list(items),
+        Value::Bytes(_) | Value::ForeignRef(_) | Value::Geo(_) | Value::Map(_) => None,
+    }
+}
+
+pub(super) fn print_list(items: &[Value]) -> Option<String> {
+    items
+        .iter()
+        .map(print_element)
+        .collect::<Option<Vec<_>>>()
+        .map(|elements| format!("[{}]", elements.join(", ")))
+}
+
+// A list splits on every unquoted `,` and refuses a stray `"`, and a reference cannot be quoted.
+fn print_element(v: &Value) -> Option<String> {
+    let splits = |token: &str| matches!(v, Value::Ref(_)) && token.contains([',', '"']);
+    print_token(v).filter(|token| !matches!(v, Value::Array(_)) && !splits(token))
+}
+
+fn print_string(s: &str) -> String {
+    let bare = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./@-".contains(c))
+        && matches!(parse_token(s), Ok(Value::String(_)));
+    if bare {
+        s.to_owned()
+    } else {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
 fn quoted(token: &str, body: &str) -> Result<String, ParseError> {
     let mut out = String::new();
     let mut chars = body.chars();
@@ -118,7 +163,56 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::arb;
+    use crate::domain::{Fields, GeoPoint, arb};
+
+    #[test]
+    fn a_printed_token_parses_back_to_its_value() {
+        let text = |s: &str| Value::String(s.to_owned());
+        let reference = |p: &str| Value::Ref(p.parse().unwrap());
+        for (value, printed) in [
+            (text("pro"), "pro"),
+            (text("007"), "007"),
+            (text("free text"), "\"free text\""),
+            (text("18"), "\"18\""),
+            (text("true"), "\"true\""),
+            (text(""), "\"\""),
+            (Value::Int(-7), "-7"),
+            (Value::Double(1.5), "1.5e0"),
+            (
+                Value::Array(vec![text("a"), text("b c"), Value::Int(3)]),
+                "[a, \"b c\", 3]",
+            ),
+            (reference("c/a,b"), "ref:c/a,b"),
+            (
+                Value::Array(vec![reference("my coll/a b")]),
+                "[ref:my coll/a b]",
+            ),
+        ] {
+            assert_eq!(print_token(&value).as_deref(), Some(printed), "{value:?}");
+        }
+        for value in [
+            Value::Bytes(vec![1]),
+            Value::Geo(GeoPoint::new(1.0, 2.0).unwrap()),
+            Value::Map(Fields::new()),
+            Value::Double(f64::NAN),
+            reference("c/ "),
+            Value::Array(vec![reference("c/a,b")]),
+            Value::Array(vec![reference("c/a\"b")]),
+        ] {
+            assert_eq!(print_token(&value), None, "{value:?}");
+        }
+        proptest!(arb::config(), |(v in arb::token_value())| {
+            let printed = print_token(&v);
+            prop_assert!(printed.is_some(), "not printed: {:?}", v);
+            let parsed = parse_token(&printed.unwrap_or_default());
+            prop_assert!(
+                parsed.as_ref().is_ok_and(|p| arb::same(p, &v)),
+                "{:?} read back as {:?}",
+                v,
+                parsed
+            );
+        });
+    }
 
     #[test]
     fn typed_tokens() {

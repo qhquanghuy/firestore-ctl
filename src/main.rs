@@ -8,13 +8,13 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 use clap_complete::CompleteEnv;
 use firectl::app::{self, AppError, Context, Output};
-use firectl::cli::{Cli, Cmd, truncation_note};
+use firectl::cli::{Cli, Cmd, apply_words, truncation_note};
 use firectl::complete::{COMPLETE_VAR, registration_line, shells};
 use firectl::domain::DbTarget;
 use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
-use firectl::render::{DocStream, render, render_error};
+use firectl::render::{DocStream, render, render_error, render_with};
 
 /// Flushed, because stdout is line-buffered even in a pipe. A closed pipe (`| head`) means the
 /// reader went away, which is not an error worth reporting.
@@ -141,7 +141,21 @@ async fn run() -> ExitCode {
             if let Some(note) = truncation_note(default_limit, &output) {
                 eprint!("{note}");
             }
-            emit(&render(&output, &opts))
+            if let Output::Preview(p) = &output {
+                let words = p
+                    .outcome
+                    .as_ref()
+                    .ok()
+                    .and_then(|planned| apply_words(&planned.guarded, &p.target));
+                let code = emit(&render_with(&output, words.as_deref(), &opts));
+                // A predicted failure is the exit code, also when the reader went away.
+                match &p.outcome {
+                    Err(e) if code == ExitCode::SUCCESS => exit_code(&AppError::Gateway(e.clone())),
+                    Ok(_) | Err(_) => code,
+                }
+            } else {
+                emit(&render(&output, &opts))
+            }
         }
         Ok(Done::Scanned(code)) => code,
         Err(e) => fail(&e, &target),

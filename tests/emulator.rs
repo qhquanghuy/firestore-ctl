@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -924,4 +925,393 @@ fn references_into_another_database_roundtrip() {
         &read.to_string(),
     );
     assert_eq!(emu.json(&["get", "things/t1"])["data"], read["data"]);
+}
+
+const STALE: &str = "2000-01-01T00:00:00Z";
+// Stands for what `get` printed before the document changed again.
+const STALE_DOCUMENT: &str = "STALE_DOCUMENT";
+
+struct Previewed {
+    verb: &'static str,
+    seed: Option<&'static str>,
+    flags: &'static [&'static str],
+    exit: i32,
+    changes: usize,
+}
+
+fn previewed(
+    verb: &'static str,
+    seed: Option<&'static str>,
+    flags: &'static [&'static str],
+    (exit, changes): (i32, usize),
+) -> Previewed {
+    Previewed {
+        verb,
+        seed,
+        flags,
+        exit,
+        changes,
+    }
+}
+
+fn previewed_writes() -> Vec<Previewed> {
+    let one = Some(r#"{"n": 1}"#);
+    vec![
+        previewed(
+            "update",
+            Some(r#"{"plan": "free", "tags": ["a"]}"#),
+            &["--set", "plan=pro", "--set", "tags+=beta"],
+            (0, 2),
+        ),
+        previewed("update", None, &["--set", "plan=pro"], (3, 0)),
+        previewed(
+            "update",
+            one,
+            &["--set", "n=2", "--if-unchanged-since", STALE],
+            (5, 0),
+        ),
+        previewed("update", Some(r#"{"a": "s"}"#), &["--set", "a.b=1"], (0, 1)),
+        previewed(
+            "update",
+            Some(r#"{"tags": [1]}"#),
+            &["--set", "tags+=1.0"],
+            (0, 0),
+        ),
+        previewed("update", Some(r#"{"n": 5}"#), &["--set", "n-=5"], (0, 1)),
+        previewed("update", one, &["--set", "tags+=x"], (0, 1)),
+        previewed(
+            "set",
+            None,
+            &["--data", r#"{"name": "it's a test", "n": 1}"#],
+            (0, 2),
+        ),
+        previewed("set", one, &["--data", r#"{"n": 2}"#], (4, 0)),
+        previewed(
+            "set",
+            Some(r#"{"a": 1, "b": 2}"#),
+            &["--overwrite", "--data", r#"{"a": 1}"#],
+            (0, 1),
+        ),
+        previewed(
+            "set",
+            None,
+            &["--overwrite", "--data", r#"{"a": 1}"#],
+            (0, 1),
+        ),
+        previewed("set", None, &["--merge", "--data", r#"{"a": 1}"#], (0, 1)),
+        previewed(
+            "set",
+            Some(r#"{"a": {"x": 1, "y": 2}, "b": 1}"#),
+            &["--merge", "--data", r#"{"a": {"x": 9, "z": {}}}"#],
+            (0, 2),
+        ),
+        previewed(
+            "set",
+            Some(r#"{"a": "s"}"#),
+            &["--merge", "--data", r#"{"a": {"x": 1}}"#],
+            (0, 1),
+        ),
+        previewed(
+            "set",
+            one,
+            &["--overwrite", "--data", STALE_DOCUMENT],
+            (5, 0),
+        ),
+        previewed("delete", one, &[], (0, 1)),
+        previewed("delete", None, &[], (3, 0)),
+        previewed("delete", one, &["--if-unchanged-since", STALE], (5, 0)),
+    ]
+}
+
+/// Seeds the document at `path` and gives the arguments of the case's write to it.
+fn seeded(emu: &Emulator, path: &str, case: &Previewed) -> Vec<String> {
+    if let Some(seed) = case.seed {
+        emu.ok(&["set", path, "--data", seed]);
+    }
+    let stale = case.flags.contains(&STALE_DOCUMENT).then(|| {
+        let read = emu.ok(&["get", path]);
+        emu.ok(&["update", path, "--set", "touched=true"]);
+        read
+    });
+    [case.verb, path]
+        .into_iter()
+        .chain(case.flags.iter().copied())
+        .map(|word| match &stale {
+            Some(read) if word == STALE_DOCUMENT => read.clone(),
+            Some(_) | None => word.to_owned(),
+        })
+        .collect()
+}
+
+fn exit_and_stdout(cmd: &mut Command) -> (i32, String) {
+    let out = cmd.output().expect("the command runs");
+    (
+        out.status.code().expect("an exit code"),
+        String::from_utf8(out.stdout).expect("utf-8 output"),
+    )
+}
+
+/// The preview of `args`, run without write access.
+fn preview_of(emu: &Emulator, args: &[&str]) -> (i32, Json) {
+    let (code, out) = exit_and_stdout(
+        emu.firectl(args)
+            .args(["--dry-run", "--format", "json"])
+            .env_remove("FIRECTL_WRITABLE"),
+    );
+    (code, parse(&out))
+}
+
+/// `data` of the document, `None` when there is none.
+fn data_of(emu: &Emulator, path: &str) -> Option<Json> {
+    let (code, out) = exit_and_stdout(&mut emu.firectl(&["get", path]));
+    if code == 0 {
+        Some(parse(&out)["data"].clone())
+    } else {
+        assert_eq!(code, 3, "get {path}");
+        None
+    }
+}
+
+/// `data` after the preview's changes: each `field` set to its `after`, or removed without one.
+fn changed(data: Json, changes: &Json) -> Json {
+    changes
+        .as_array()
+        .expect("changes")
+        .iter()
+        .fold(data, |data, change| {
+            let field = change["field"].as_str().expect("field");
+            let segments: Vec<&str> = field.split('.').collect();
+            with_field(data, &segments, change.get("after"))
+        })
+}
+
+fn with_field(mut data: Json, segments: &[&str], after: Option<&Json>) -> Json {
+    let (key, rest) = segments.split_first().expect("a segment");
+    let map = data.as_object_mut().expect("a map");
+    let value = if rest.is_empty() {
+        after.cloned()
+    } else {
+        let below = map.remove(*key).unwrap_or_else(|| json!({}));
+        Some(with_field(below, rest, after))
+    };
+    match value {
+        Some(value) => map.insert((*key).to_owned(), value),
+        None => map.remove(*key),
+    };
+    data
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn dry_run_predicts_the_exit_code_and_the_changes_of_the_real_write() {
+    let emu = Emulator::project("dry-run");
+    for (i, case) in previewed_writes().iter().enumerate() {
+        let path = format!("cases/c{i}");
+        let args = seeded(&emu, &path, case);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let before = data_of(&emu, &path);
+
+        let (code, preview) = preview_of(&emu, &args);
+        assert_eq!(preview["exit"], code, "{args:?}: {preview}");
+        assert_eq!(code, case.exit, "{args:?}: {preview}");
+        let changes = preview["changes"].as_array().expect("changes");
+        assert_eq!(changes.len(), case.changes, "{args:?}: {preview}");
+        assert_eq!(data_of(&emu, &path), before, "{args:?} wrote");
+
+        let (real, _) = exit_and_stdout(&mut emu.firectl(&args));
+        assert_eq!(real, code, "{args:?}: {preview}");
+        if real == 0 {
+            let after = data_of(&emu, &path);
+            assert_eq!(after.is_none(), case.verb == "delete", "{args:?}");
+            assert_eq!(
+                after.unwrap_or_else(|| json!({})),
+                changed(before.unwrap_or_else(|| json!({})), &preview["changes"]),
+                "{args:?}: {preview}"
+            );
+        }
+    }
+}
+
+/// `sh` with the built firectl on its `PATH` and writes enabled.
+fn shell(emu: &Emulator) -> Command {
+    let binary = assert_cmd::cargo::cargo_bin("firectl");
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    let search = std::env::join_paths(
+        binary
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(std::env::split_paths(&search)),
+    )
+    .expect("a PATH");
+    let mut sh = Command::new("sh");
+    sh.env_remove("FIRECTL_TIMEOUT")
+        .env("XDG_CACHE_HOME", "/dev/null/firectl-test-cache")
+        .env("PATH", &search)
+        .env("FIRECTL_WRITABLE", format!("{}/(default)", emu.project));
+    sh
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn the_guarded_command_of_a_large_document_runs() {
+    let emu = Emulator::project("dry-run-large");
+    // Over the 128 KiB Linux allows one argument, with what a shell could expand.
+    let blob = format!("{} it's $HOME `id` \\ \u{7f}\u{9b}", "x".repeat(200_000));
+    let data = json!({ "blob": blob });
+    let preview = |format: &[&str]| {
+        let (code, out) = exit_and_stdout(
+            emu.firectl(&["set", "big/b1", "--data", "-", "--dry-run"])
+                .args(format)
+                .env_remove("FIRECTL_WRITABLE")
+                .write_stdin(data.to_string()),
+        );
+        assert_eq!(code, 0);
+        out
+    };
+    let object = parse(&preview(&["--format", "json"]));
+    let command = object["command"].as_str().expect("command");
+    // The text a person copies holds the same command, unchanged.
+    let printed = format!("To apply exactly this:\n  {command}\n");
+    assert!(preview(&[]).ends_with(&printed), "the text differs");
+
+    // On stdin, as a person pastes it into a shell.
+    let (code, _) = exit_and_stdout(shell(&emu).write_stdin(command));
+    assert_eq!(code, 0, "command of {} bytes", command.len());
+    assert!(data_of(&emu, "big/b1") == Some(data), "other data written");
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn the_guarded_command_applies_exactly_the_previewed_change() {
+    let emu = Emulator::project("dry-run-apply");
+    let run = |command: &str| exit_and_stdout(shell(&emu).args(["-c", command])).0;
+    for (i, case) in previewed_writes()
+        .iter()
+        .enumerate()
+        .filter(|(_, case)| case.exit == 0)
+    {
+        let (path, twin) = (format!("cases/c{i}"), format!("twins/c{i}"));
+        let args = seeded(&emu, &path, case);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, preview) = preview_of(&emu, &args);
+        assert_eq!(code, 0, "{args:?}: {preview}");
+        let command = preview["command"].as_str().expect("command");
+
+        let real = seeded(&emu, &twin, case);
+        emu.ok(&real.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(run(command), 0, "{command}");
+        assert_eq!(data_of(&emu, &path), data_of(&emu, &twin), "{command}");
+
+        // A write that changes nothing keeps `_updateTime`, so its guard still holds.
+        let again = if case.changes == 0 {
+            0
+        } else if case.seed.is_none() {
+            4
+        } else {
+            5
+        };
+        assert_eq!(run(command), again, "again: {command}");
+    }
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn dry_run_diff_follows_firestore_microsecond_timestamps() {
+    let emu = Emulator::project("dry-run-micros");
+    let seed = r#"{"t": {"$ts": "2026-01-01T00:00:00.123456Z"},
+                   "l": [{"$ts": "2026-01-01T00:00:00.123456Z"}]}"#;
+    // Before 1970, where rounding down and toward zero differ.
+    let nested = r#"{"m": {"l": [{"at": {"$ts": "1969-12-31T23:59:59.999999999Z"}}]}}"#;
+    for (i, (verb, flags, changes)) in [
+        (
+            "update",
+            ["--set", "t=ts:2026-01-01T00:00:00.123456789Z"].as_slice(),
+            0,
+        ),
+        (
+            "update",
+            &["--set", "l+=ts:2026-01-01T00:00:00.123456789Z"],
+            0,
+        ),
+        (
+            "update",
+            &[
+                "--set",
+                "l+=[ts:2026-01-02T00:00:00.000000001Z, ts:2026-01-02T00:00:00.000000002Z]",
+            ],
+            1,
+        ),
+        (
+            "update",
+            &["--set", "l-=ts:2026-01-01T00:00:00.123456789Z"],
+            1,
+        ),
+        ("set", &["--merge", "--data", nested], 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("c/d{i}");
+        emu.ok(&["set", &path, "--data", seed]);
+        let write: Vec<&str> = [verb, &path]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .collect();
+        let before = data_of(&emu, &path).expect("seeded");
+        let (code, preview) = preview_of(&emu, &write);
+        assert_eq!(code, 0, "{preview}");
+        let listed = preview["changes"].as_array().expect("changes").len();
+        emu.ok(&write);
+        assert_eq!(
+            data_of(&emu, &path),
+            Some(changed(before, &preview["changes"])),
+            "Firestore keeps microseconds: {preview}"
+        );
+        assert_eq!(listed, changes, "{preview}");
+    }
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn dry_run_needs_no_write_access_and_writes_nothing() {
+    let emu = Emulator::project("dry-run-access");
+    emu.create("users/u1", &json!({"n": 0}));
+    let before = emu.json(&["get", "users/u1"]);
+    let grant = format!("{}/(default)", emu.project);
+    // `*` is a malformed write list: it stops writes, not previews.
+    for writable in [None, Some("*"), Some(grant.as_str())] {
+        for args in [
+            &["set", "users/u1", "--overwrite", "--data", "-"][..],
+            &["update", "users/u1", "--set", "n=1"],
+            &["delete", "users/u1"],
+        ] {
+            let mut cmd = emu.firectl(args);
+            cmd.arg("--dry-run").write_stdin(r#"{"a": 1}"#);
+            match writable {
+                Some(list) => cmd.env("FIRECTL_WRITABLE", list),
+                None => cmd.env_remove("FIRECTL_WRITABLE"),
+            };
+            let out = cmd.output().expect("firectl runs");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{writable:?} {args:?}: {stderr}"
+            );
+            assert!(stdout.contains("would succeed"), "{stdout}");
+            for text in [&stdout, &stderr] {
+                assert!(
+                    !text.contains("writes are disabled") && !text.contains("FIRECTL_WRITABLE"),
+                    "{text}"
+                );
+            }
+            assert_eq!(
+                emu.json(&["get", "users/u1"]),
+                before,
+                "{writable:?} {args:?}"
+            );
+        }
+    }
 }

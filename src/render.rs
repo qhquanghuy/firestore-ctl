@@ -8,9 +8,10 @@ use comfy_table::{ContentArrangement, Table, presets};
 use itertools::Itertools as _;
 use serde_json::{Map, Value as Json, json};
 
-use crate::app::{AppError, Output};
+use crate::app::{AppError, Output, Preview};
 use crate::codec::{mark_selected, plain_json, typed_json};
-use crate::domain::{Aggregation, DbTarget, Document, FieldPath, IndexAdvice};
+use crate::domain::{Aggregation, Change, DbTarget, Document, FieldPath, IndexAdvice, Value};
+use crate::exit::exit_code_value;
 use crate::port::{AggregateResult, GatewayError, IndexInfo, Written};
 
 const MISSING_CELL: &str = "—";
@@ -67,16 +68,35 @@ impl RenderOpts {
 
 #[must_use]
 pub fn render(o: &Output, opts: &RenderOpts) -> String {
+    render_with(o, None, opts)
+}
+
+/// [`render`] with the words of the command a preview offers.
+#[must_use]
+pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) -> String {
     match opts.format {
-        Format::Table => table_text(&grid(o)),
+        Format::Table => match o {
+            Output::Document(d) => table_text(&documents_grid(slice::from_ref(d))),
+            Output::Documents { docs, .. } => table_text(&documents_grid(docs)),
+            Output::Aggregate(r) => table_text(&entries_grid(&aggregate_entries(r, Typing::Plain))),
+            Output::Collections(cs) => table_text(&Grid {
+                header: vec!["collection".to_owned()],
+                rows: cs.iter().map(|c| vec![c.to_string()]).collect(),
+            }),
+            Output::Indexes(is) => table_text(&indexes_grid(is)),
+            Output::Written { path, result } => {
+                table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
+            }
+            Output::Preview(p) => preview_text(p, command, opts.typing),
+        },
         Format::Json => {
-            let json = match shape(o, opts.typing) {
+            let json = match shape(o, command, opts.typing) {
                 Shape::One(j) => j,
                 Shape::Many(js) => Json::Array(js),
             };
             line(&json_text(&json, opts.layout))
         }
-        Format::Jsonl => shape(o, opts.typing)
+        Format::Jsonl => shape(o, command, opts.typing)
             .records()
             .into_iter()
             .map(|j| line(&json_text(&j, Layout::Compact)))
@@ -281,7 +301,168 @@ impl Shape {
     }
 }
 
-fn shape(o: &Output, typing: Typing) -> Shape {
+fn preview_text(p: &Preview, command: Option<&[String]>, typing: Typing) -> String {
+    let read = p.read.map_or_else(
+        || "does not exist".to_owned(),
+        |t| format!("last written {t}"),
+    );
+    let body = match &p.outcome {
+        Ok(planned) => {
+            let changes = if planned.changes.is_empty() {
+                vec!["no field changes".to_owned()]
+            } else {
+                planned
+                    .changes
+                    .iter()
+                    .map(|c| change_line(c, typing))
+                    .collect()
+            };
+            let verdict = match command {
+                // Only the first line is indented: a here-document ends at column 0.
+                Some(words) => iter::once("would succeed (exit 0). To apply exactly this:")
+                    .chain(format!("  {}", shell_command(words)).split('\n'))
+                    .map(str::to_owned)
+                    .collect(),
+                None => vec!["would succeed (exit 0)".to_owned()],
+            };
+            [changes, verdict].concat()
+        }
+        Err(e) => vec![format!("would fail (exit {}): {e}", predicted_exit(e))],
+    };
+    iter::once(format!("{} ({read})", p.path))
+        .chain(body)
+        .map(|text| line(&escape_controls(&text)))
+        .collect()
+}
+
+fn change_line(c: &Change, typing: Typing) -> String {
+    let sign = match (&c.before, &c.after) {
+        (Some(_), Some(_)) => '~',
+        (None, Some(_)) => '+',
+        (Some(_) | None, None) => '-',
+    };
+    let values = c
+        .before
+        .iter()
+        .chain(&c.after)
+        .map(|v| json_text(&value_json(v, typing), Layout::Compact))
+        .join(" → ");
+    format!("{sign} {}: {values}", c.field)
+}
+
+fn preview_json(p: &Preview, command: Option<&[String]>, typing: Typing) -> Json {
+    let (changes, outcome, exit, last) = match &p.outcome {
+        Ok(planned) => (
+            planned
+                .changes
+                .iter()
+                .map(|c| change_json(c, typing))
+                .collect(),
+            "would succeed",
+            0,
+            command.map(|words| ("command", shell_command(words))),
+        ),
+        Err(e) => (
+            Vec::new(),
+            "would fail",
+            predicted_exit(e),
+            Some(("error", e.to_string())),
+        ),
+    };
+    let read = p.read.map_or(Json::Null, |t| Json::String(t.to_string()));
+    object(
+        [
+            ("_path", Json::String(p.path.to_string())),
+            ("_updateTime", read),
+            ("changes", Json::Array(changes)),
+            ("outcome", Json::from(outcome)),
+            ("exit", Json::from(exit)),
+        ]
+        .into_iter()
+        .chain(last.map(|(key, text)| (key, Json::String(text))))
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect(),
+    )
+}
+
+fn change_json(c: &Change, typing: Typing) -> Json {
+    let sides = [("before", &c.before), ("after", &c.after)]
+        .into_iter()
+        .filter_map(|(key, v)| v.as_ref().map(|v| (key.to_owned(), value_json(v, typing))));
+    object(
+        iter::once(("field".to_owned(), Json::String(c.field.to_string())))
+            .chain(sides)
+            .collect(),
+    )
+}
+
+fn predicted_exit(e: &GatewayError) -> u8 {
+    exit_code_value(&AppError::Gateway(e.clone()))
+}
+
+fn value_json(v: &Value, typing: Typing) -> Json {
+    match typing {
+        Typing::Typed => typed_json::value_to_json(v),
+        Typing::Plain => plain_json::value_to_json(v),
+    }
+}
+
+// Linux refuses one argument of this many bytes or more (`MAX_ARG_STRLEN`).
+const ARG_LIMIT: usize = 128 * 1024;
+
+/// The words as a shell command. A `--data` too long for one argument is read from stdin instead,
+/// through a quoted here-document.
+fn shell_command(words: &[String]) -> String {
+    let long_flag = words
+        .iter()
+        .tuple_windows()
+        .position(|(flag, data)| flag == "--data" && data.len() >= ARG_LIMIT);
+    let long_data = long_flag.map(|flag| flag + 1);
+    let line = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if long_data == Some(i) {
+                "-".to_owned()
+            } else {
+                shell_word(w)
+            }
+        })
+        .join(" ");
+    match long_data.and_then(|i| words.get(i)) {
+        // One line of JSON, so it cannot end the here-document early. It holds DEL and C1 raw.
+        Some(data) => format!("{line} <<'EOF'\n{}\nEOF", escape_json_controls(data)),
+        None => line,
+    }
+}
+
+/// Quoted for bash and zsh: a control character needs `$'...'`, which a POSIX `sh` does not read.
+fn shell_word(w: &str) -> String {
+    let bare = !w.is_empty()
+        && !w.starts_with(['=', '~'])
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:=+,@%-".contains(c));
+    if bare {
+        w.to_owned()
+    } else if w.chars().any(char::is_control) {
+        let body = w.chars().fold(String::new(), |mut out, c| {
+            if c.is_control() {
+                write!(out, "\\u{:04x}", u32::from(c)).ok();
+            } else {
+                if matches!(c, '\\' | '\'') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out
+        });
+        format!("$'{body}'")
+    } else {
+        format!("'{}'", w.replace('\'', r"'\''"))
+    }
+}
+
+fn shape(o: &Output, command: Option<&[String]>, typing: Typing) -> Shape {
     match o {
         Output::Document(d) => Shape::One(document_json(d, typing, None)),
         Output::Documents { docs, select } => Shape::Many(
@@ -297,6 +478,7 @@ fn shape(o: &Output, typing: Typing) -> Shape {
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }
+        Output::Preview(p) => Shape::One(preview_json(p, command, typing)),
     }
 }
 
@@ -323,11 +505,7 @@ fn aggregate_entries(r: &AggregateResult, typing: Typing) -> Vec<(String, Json)>
                 Aggregation::Sum(f) => format!("sum_{}", f.segments().join(".")),
                 Aggregation::Avg(f) => format!("avg_{}", f.segments().join(".")),
             };
-            let value = match typing {
-                Typing::Typed => typed_json::value_to_json(value),
-                Typing::Plain => plain_json::value_to_json(value),
-            };
-            (key, value)
+            (key, value_json(value, typing))
         })
         .collect()
 }
@@ -357,38 +535,26 @@ struct Grid {
     rows: Vec<Vec<String>>,
 }
 
-fn grid(o: &Output) -> Grid {
-    match o {
-        Output::Document(d) => documents_grid(slice::from_ref(d)),
-        Output::Documents { docs, .. } => documents_grid(docs),
-        Output::Aggregate(r) => entries_grid(&aggregate_entries(r, Typing::Plain)),
-        Output::Collections(cs) => Grid {
-            header: vec!["collection".to_owned()],
-            rows: cs.iter().map(|c| vec![c.to_string()]).collect(),
-        },
-        Output::Indexes(is) => Grid {
-            header: ["collectionGroup", "queryScope", "fields", "state"]
-                .map(str::to_owned)
-                .to_vec(),
-            rows: is
-                .iter()
-                .map(|i| {
-                    vec![
-                        i.spec.collection_group.to_string(),
-                        i.spec.scope.as_str().to_owned(),
-                        i.spec
-                            .fields
-                            .iter()
-                            .map(|f| format!("{} {}", f.field.to_firestore(), f.mode.as_str()))
-                            .join(", "),
-                        i.state.as_str().to_owned(),
-                    ]
-                })
-                .collect(),
-        },
-        Output::Written { path, result } => {
-            entries_grid(&written_entries(&path.to_string(), *result))
-        }
+fn indexes_grid(is: &[IndexInfo]) -> Grid {
+    Grid {
+        header: ["collectionGroup", "queryScope", "fields", "state"]
+            .map(str::to_owned)
+            .to_vec(),
+        rows: is
+            .iter()
+            .map(|i| {
+                vec![
+                    i.spec.collection_group.to_string(),
+                    i.spec.scope.as_str().to_owned(),
+                    i.spec
+                        .fields
+                        .iter()
+                        .map(|f| format!("{} {}", f.field.to_firestore(), f.mode.as_str()))
+                        .join(", "),
+                    i.state.as_str().to_owned(),
+                ]
+            })
+            .collect(),
     }
 }
 
@@ -462,9 +628,11 @@ fn table_text(g: &Grid) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Planned;
     use crate::domain::arb;
     use crate::domain::{
-        Aggregation, Document, Fields, Filter, OrderBy, Query, Scope, Value, required_index,
+        Aggregation, Change, DeleteDoc, Document, Fields, Filter, Guard, OrderBy, Query, Scope,
+        Value, Write, required_index,
     };
     use crate::policy::WritePolicy;
     use crate::port::{AggregateResult, GatewayError, IndexInfo, IndexState, Written};
@@ -613,6 +781,255 @@ mod tests {
                  {\"_path\":\"users/b\",\"_updateTime\":\"2026-01-05T10:00:00.123456789Z\",\"data\":{}}]\n"
             );
             prop_assert_eq!(streamed(&[], compact_json(), None), "[]\n");
+        }
+    }
+
+    const READ_AT: &str = "2026-11-20T10:00:00.123456Z";
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    fn change(field: &str, before: Option<Value>, after: Option<Value>) -> Change {
+        Change {
+            field: field.parse().unwrap(),
+            before,
+            after,
+        }
+    }
+
+    fn preview(path: &str, read: Option<&str>, outcome: Result<Planned, GatewayError>) -> Output {
+        Output::Preview(Box::new(Preview {
+            target: target(),
+            path: path.parse().unwrap(),
+            read: read.map(|t| t.parse().unwrap()),
+            outcome,
+        }))
+    }
+
+    // The renderer never reads the guarded write: any one does.
+    fn planned(changes: Vec<Change>) -> Planned {
+        Planned {
+            changes,
+            guarded: Write::Delete(DeleteDoc {
+                path: "users/u1".parse().unwrap(),
+                guard: Guard::None,
+            }),
+        }
+    }
+
+    fn updated() -> Output {
+        let tags = |items: &[&str]| Value::Array(items.iter().map(|s| (*s).into()).collect());
+        preview(
+            "users/u1",
+            Some(READ_AT),
+            Ok(planned(vec![
+                change("plan", Some("free".into()), Some("pro".into())),
+                change("tags", Some(tags(&["a"])), Some(tags(&["a", "beta"]))),
+                change("legacyId", Some("x9".into()), None),
+            ])),
+        )
+    }
+
+    fn update_words() -> Vec<String> {
+        words(&[
+            "firectl",
+            "--project=p",
+            "--database=d",
+            "update",
+            "users/u1",
+            "--set",
+            "plan=pro",
+            "--set",
+            "tags+=beta",
+            "--if-unchanged-since",
+            READ_AT,
+        ])
+    }
+
+    fn created() -> Output {
+        let joined = Value::Timestamp("2026-01-05T10:00:00Z".parse().unwrap());
+        preview(
+            "users/new",
+            None,
+            Ok(planned(vec![
+                change("joined", None, Some(joined)),
+                change("name", None, Some("Ann".into())),
+            ])),
+        )
+    }
+
+    fn unchanged() -> Output {
+        preview("users/u1", Some(READ_AT), Ok(planned(Vec::new())))
+    }
+
+    fn refused() -> Output {
+        let missing = GatewayError::NotFound("users/u1".parse().unwrap());
+        preview("users/u1", None, Err(missing))
+    }
+
+    #[test]
+    fn a_preview_renders_as_a_text_diff_or_one_json_object() {
+        preview_texts();
+        preview_objects();
+        preview_hides_no_control_character();
+        for (word, quoted) in [
+            ("plan=pro", "plan=pro"),
+            ("(default)", "'(default)'"),
+            ("it's", r"'it'\''s'"),
+            ("=x", "'=x'"),
+            ("", "''"),
+            ("\u{1b}", r"$'\u001b'"),
+            ("a'\\\n", r"$'a\'\\\u000a'"),
+        ] {
+            assert_eq!(shell_word(word), quoted, "{word:?}");
+        }
+    }
+
+    // Linux refuses an argument of 128 KiB or more.
+    #[test]
+    fn data_too_long_for_one_argument_is_read_from_stdin() {
+        let filler = |len| "x".repeat(len);
+        for (len, command) in [
+            (131_071, format!("--data {}", filler(131_071))),
+            (
+                131_072,
+                format!("--data - <<'EOF'\n{}\nEOF", filler(131_072)),
+            ),
+        ] {
+            let given = words(&["--data", &filler(len)]);
+            let out = render_with(&unchanged(), Some(&given), &compact_json());
+            assert!(
+                parse(&out).get("command") == Some(&Json::String(command)),
+                "{len}"
+            );
+        }
+    }
+
+    fn preview_texts() {
+        assert_eq!(
+            render_with(&updated(), Some(&update_words()), &table()),
+            "users/u1 (last written 2026-11-20T10:00:00.123456Z)\n\
+             ~ plan: \"free\" → \"pro\"\n\
+             ~ tags: [\"a\"] → [\"a\",\"beta\"]\n\
+             - legacyId: \"x9\"\n\
+             would succeed (exit 0). To apply exactly this:\n  \
+             firectl --project=p --database=d update users/u1 --set plan=pro --set tags+=beta \
+             --if-unchanged-since 2026-11-20T10:00:00.123456Z\n"
+        );
+
+        let create = words(&[
+            "firectl",
+            "--project=p",
+            "--database=d",
+            "set",
+            "users/new",
+            "--data",
+            r#"{"_path":"users/new","data":{"name":"Ann"}}"#,
+        ]);
+        for (typing, shown) in [
+            (Typing::Typed, r#"{"$ts":"2026-01-05T10:00:00Z"}"#),
+            (Typing::Plain, r#""2026-01-05T10:00:00Z""#),
+        ] {
+            assert_eq!(
+                render_with(
+                    &created(),
+                    Some(&create),
+                    &opts(Format::Table, Layout::Compact, typing)
+                ),
+                format!(
+                    "users/new (does not exist)\n\
+                     + joined: {shown}\n\
+                     + name: \"Ann\"\n\
+                     would succeed (exit 0). To apply exactly this:\n  \
+                     firectl --project=p --database=d set users/new --data \
+                     '{{\"_path\":\"users/new\",\"data\":{{\"name\":\"Ann\"}}}}'\n"
+                )
+            );
+        }
+
+        assert_eq!(
+            render(&unchanged(), &table()),
+            "users/u1 (last written 2026-11-20T10:00:00.123456Z)\n\
+             no field changes\n\
+             would succeed (exit 0)\n"
+        );
+        assert_eq!(
+            render_with(&refused(), Some(&update_words()), &table()),
+            "users/u1 (does not exist)\n\
+             would fail (exit 3): document not found: users/u1\n"
+        );
+    }
+
+    fn preview_objects() {
+        let line_of = |json: Json| format!("{json}\n");
+        let update = update_words();
+        let object = line_of(json!({
+            "_path": "users/u1",
+            "_updateTime": READ_AT,
+            "changes": [
+                {"field": "plan", "before": "free", "after": "pro"},
+                {"field": "tags", "before": ["a"], "after": ["a", "beta"]},
+                {"field": "legacyId", "before": "x9"},
+            ],
+            "outcome": "would succeed",
+            "exit": 0,
+            "command": update.join(" "),
+        }));
+        for o in [compact_json(), jsonl()] {
+            assert_eq!(render_with(&updated(), Some(&update), &o), object);
+        }
+        assert_eq!(
+            parse(&render(&unchanged(), &compact_json())).get("command"),
+            None
+        );
+        assert_eq!(
+            render_with(&refused(), Some(&update), &compact_json()),
+            line_of(json!({
+                "_path": "users/u1",
+                "_updateTime": null,
+                "changes": [],
+                "outcome": "would fail",
+                "exit": 3,
+                "error": "document not found: users/u1",
+            }))
+        );
+        assert_eq!(
+            parse(&render(&created(), &compact_json())),
+            json!({
+                "_path": "users/new",
+                "_updateTime": null,
+                "changes": [
+                    {"field": "joined", "after": {"$ts": "2026-01-05T10:00:00Z"}},
+                    {"field": "name", "after": "Ann"},
+                ],
+                "outcome": "would succeed",
+                "exit": 0,
+            })
+        );
+    }
+
+    fn preview_hides_no_control_character() {
+        let hostile = "\u{1b}[2J";
+        let stored = preview(
+            "users/u1",
+            Some(READ_AT),
+            Ok(planned(vec![change(
+                &format!("`{hostile}`"),
+                Some(hostile.into()),
+                Some("x".into()),
+            )])),
+        );
+        let command = words(&["firectl", hostile]);
+        for o in [
+            table(),
+            compact_json(),
+            opts(Format::Json, Layout::Pretty, Typing::Plain),
+            jsonl(),
+        ] {
+            let out = render_with(&stored, Some(&command), &o);
+            assert!(out.contains("[2J"), "{out:?}");
+            assert!(out.chars().all(|c| c == '\n' || !c.is_control()), "{out:?}");
         }
     }
 

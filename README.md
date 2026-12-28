@@ -118,6 +118,7 @@ firectl set users/u1 --data '{"age": 31}' --merge            # merge fields, cre
 echo '{"name": "Ann"}' | firectl set users/u1 --data - --overwrite
 firectl update users/u1 --set age=31 --set 'tags+=[vip, new]' --set 'old-=1' --set address.city=\"Oslo\"
 firectl delete users/u1                          # exit 3 if it does not exist
+firectl update users/u1 --set plan=pro --dry-run      # preview: changes, outcome, and the command to apply; no write access needed
 
 # Shell completion
 firectl completions zsh                          # prints the line to add to your rc file
@@ -207,9 +208,9 @@ with `--sum` or `--avg` gets the console link only.
 
 jsonl by default: one compact JSON value per line, on a terminal and in a pipe. `get` prints
 one JSON document instead, indented on a terminal and compact in a pipe (`--pretty`,
-`--compact`); jsonl is always one line. `--format table|json|jsonl` picks another format;
-`--plain` drops the type tags. Writes print `{"_path", "_updateTime"}`; deletes print
-`{"_path", "deleted": true}`.
+`--compact`), and `--dry-run` a text diff; jsonl is always one line. `--format
+table|json|jsonl` picks another format; `--plain` drops the type tags. Writes print
+`{"_path", "_updateTime"}`; deletes print `{"_path", "deleted": true}`.
 
 Scripts that read the old single array add `--format json`: `firectl query users --format json`,
 or `firectl query users | jq -s .`. An empty result prints nothing in jsonl (zero records, zero
@@ -242,6 +243,46 @@ t=$(firectl get users/u1 | jq -r ._updateTime)
 firectl update users/u1 --set status=\"done\" --if-unchanged-since "$t"
 ```
 
+### Previewing writes
+
+`--dry-run` on `set`, `update` or `delete` reads the document once and writes nothing. It
+prints each changed field (`~` changed, `+` added, `-` removed), whether the write would
+succeed, and a command that applies exactly this change:
+
+```console
+$ firectl update users/u1 --set plan=pro --set tags+=beta --dry-run
+users/u1 (last written 2026-11-20T10:00:00.123456Z)
+~ plan: "free" → "pro"
+~ tags: ["a"] → ["a","beta"]
+would succeed (exit 0). To apply exactly this:
+  firectl --project=my-project '--database=(default)' update users/u1 --set plan=pro --set tags+=beta --if-unchanged-since 2026-11-20T10:00:00.123456Z
+```
+
+A preview needs no write access, so an agent can prepare a write and a human can run it. The
+command names the project and database, and is guarded by the document's `_updateTime`: it
+exits 5 if the document changed since the preview. For a document that does not exist yet it
+is a create, which exits 4 if one appeared. It is quoted for bash and zsh.
+
+A `set` with about 128 KiB of data or more is too long for one argument, so its command reads
+the data from stdin, on the lines that follow it:
+
+```sh
+firectl --project=my-project '--database=(default)' set logs/big --data - --overwrite --if-unchanged-since 2026-11-20T10:00:00.123456Z <<'EOF'
+{"_path":"logs/big","data":{"text":"..."}}
+EOF
+```
+
+Paste it into a shell, or run it from a file (`sh apply.sh`). `sh -c "<command>"` does not
+work: there the whole command is one argument, with the same limit.
+
+When the write would fail, the preview says why and exits with that code (3, 4 or 5) instead
+of printing a command. It cannot foresee what only the write itself meets, such as a missing
+write permission.
+
+`--format json` prints one object for scripts, with `_path`, `_updateTime` (`null` without a
+document), `changes` (each with `field`, and `before` and `after` where there is one),
+`outcome` (`would succeed` or `would fail`), `exit`, and `command` or `error`.
+
 ### Limits
 
 `query` returns at most 100 documents unless `--limit N` or `--all`; when it stops at exactly
@@ -269,6 +310,8 @@ channel keep fixed limits. There is no overall deadline: use `timeout 10m firect
 | 6 | writes disabled for this database |
 | 7 | missing index (the error says which index to create) |
 | 8 | authentication or permission failure |
+
+A `--dry-run` that predicts a failure exits with that code.
 
 ## Completion
 
