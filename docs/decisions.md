@@ -67,6 +67,9 @@ Terms: see `glossary.md`.
     writes where the preview read, whatever the environment of the person who runs it. It is quoted for bash and
     zsh; a command whose values hold a control character needs one of them, a POSIX `sh` does not read that
     quoting.
+  - A `set` with 128 KiB of data or more does not fit in one argument on Linux, so its command is
+    `set <doc> --data - ... <<'EOF'`, followed by a line with the data and a line `EOF`. It is pasted into a
+    shell or run from a file; `sh -c "<command>"` has the same limit. Ruled out: printing no command there.
   - Text by default, for the human who reads and runs the command; `--format json` (or `jsonl`) prints one
     object for scripts and agents: `_path`, `_updateTime` (null without a document), `changes` (`field`,
     `before`, `after`; a missing side is left out), `outcome`, `exit`, and `command` or `error`.

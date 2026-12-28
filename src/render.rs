@@ -318,10 +318,11 @@ fn preview_text(p: &Preview, command: Option<&[String]>, typing: Typing) -> Stri
                     .collect()
             };
             let verdict = match command {
-                Some(words) => vec![
-                    "would succeed (exit 0). To apply exactly this:".to_owned(),
-                    format!("  {}", shell_line(words)),
-                ],
+                // Only the first line is indented: a here-document ends at column 0.
+                Some(words) => iter::once("would succeed (exit 0). To apply exactly this:")
+                    .chain(format!("  {}", shell_command(words)).split('\n'))
+                    .map(str::to_owned)
+                    .collect(),
                 None => vec!["would succeed (exit 0)".to_owned()],
             };
             [changes, verdict].concat()
@@ -359,7 +360,7 @@ fn preview_json(p: &Preview, command: Option<&[String]>, typing: Typing) -> Json
                 .collect(),
             "would succeed",
             0,
-            command.map(|words| ("command", shell_line(words))),
+            command.map(|words| ("command", shell_command(words))),
         ),
         Err(e) => (
             Vec::new(),
@@ -407,8 +408,33 @@ fn value_json(v: &Value, typing: Typing) -> Json {
     }
 }
 
-fn shell_line(words: &[String]) -> String {
-    words.iter().map(|w| shell_word(w)).join(" ")
+// Linux refuses one argument of this many bytes or more (`MAX_ARG_STRLEN`).
+const ARG_LIMIT: usize = 128 * 1024;
+
+/// The words as a shell command. A `--data` too long for one argument is read from stdin instead,
+/// through a quoted here-document.
+fn shell_command(words: &[String]) -> String {
+    let long_flag = words
+        .iter()
+        .tuple_windows()
+        .position(|(flag, data)| flag == "--data" && data.len() >= ARG_LIMIT);
+    let long_data = long_flag.map(|flag| flag + 1);
+    let line = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if long_data == Some(i) {
+                "-".to_owned()
+            } else {
+                shell_word(w)
+            }
+        })
+        .join(" ");
+    match long_data.and_then(|i| words.get(i)) {
+        // One line of JSON, so it cannot end the here-document early. It holds DEL and C1 raw.
+        Some(data) => format!("{line} <<'EOF'\n{}\nEOF", escape_json_controls(data)),
+        None => line,
+    }
 }
 
 /// Quoted for bash and zsh: a control character needs `$'...'`, which a POSIX `sh` does not read.

@@ -263,6 +263,18 @@ command names the project and database, and is guarded by the document's `_updat
 exits 5 if the document changed since the preview. For a document that does not exist yet it
 is a create, which exits 4 if one appeared. It is quoted for bash and zsh.
 
+A `set` with about 128 KiB of data or more is too long for one argument, so its command reads
+the data from stdin, on the lines that follow it:
+
+```sh
+firectl --project=my-project '--database=(default)' set logs/big --data - --overwrite --if-unchanged-since 2026-11-20T10:00:00.123456Z <<'EOF'
+{"_path":"logs/big","data":{"text":"..."}}
+EOF
+```
+
+Paste it into a shell, or run it from a file (`sh apply.sh`). `sh -c "<command>"` does not
+work: there the whole command is one argument, with the same limit.
+
 When the write would fail, the preview says why and exits with that code (3, 4 or 5) instead
 of printing a command. It cannot foresee what only the write itself meets, such as a missing
 write permission.

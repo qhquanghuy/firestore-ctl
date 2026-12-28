@@ -1157,7 +1157,7 @@ fn shell(emu: &Emulator) -> Command {
 fn the_guarded_command_of_a_large_document_runs() {
     let emu = Emulator::project("dry-run-large");
     // Over the 128 KiB Linux allows one argument, with what a shell could expand.
-    let blob = "x".repeat(200_000) + " it's $HOME `id` \\ \u{7f}\u{9b}";
+    let blob = format!("{} it's $HOME `id` \\ \u{7f}\u{9b}", "x".repeat(200_000));
     let data = json!({ "blob": blob });
     let preview = |format: &[&str]| {
         let (code, out) = exit_and_stdout(
