@@ -10,8 +10,8 @@ mod to_proto;
 use std::fmt;
 use std::future::Future;
 
-use gcloud_sdk::google::firestore::admin::v1::ListIndexesRequest;
 use gcloud_sdk::google::firestore::admin::v1::firestore_admin_client::FirestoreAdminClient;
+use gcloud_sdk::google::firestore::admin::v1::{ListDatabasesRequest, ListIndexesRequest};
 use gcloud_sdk::google::firestore::v1 as proto;
 use gcloud_sdk::google::firestore::v1::batch_get_documents_response::Result as BatchResult;
 use gcloud_sdk::google::firestore::v1::firestore_client::FirestoreClient;
@@ -19,7 +19,8 @@ use gcloud_sdk::tonic::{Request, Status, Streaming};
 use gcloud_sdk::{GoogleApi, GoogleAuthMiddleware};
 
 use crate::domain::{
-    AggregateQuery, CallDeadline, CollectionId, Cursor, DbTarget, DocPath, Document, Query, Write,
+    AggregateQuery, CallDeadline, CollectionId, Cursor, DatabaseId, DbTarget, DocPath, Document,
+    Query, Write,
 };
 use crate::policy::WriteAccess;
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -236,6 +237,19 @@ impl Firestore for GrpcFirestore {
             .iter()
             .filter_map(|i| from_proto::index(c, i))
             .collect())
+    }
+
+    async fn list_databases(&self) -> Result<Vec<DatabaseId>, GatewayError> {
+        let parent = format!("projects/{}", self.target.project);
+        let request = ListDatabasesRequest {
+            parent: parent.clone(),
+            ..Default::default()
+        };
+        self.admin()
+            .list_databases(connect::routed(request, "parent", &parent))
+            .await
+            .map_err(|s| self.read_error(&s))
+            .and_then(|response| from_proto::databases(response.into_inner()))
     }
 
     async fn write(&self, w: &Write, access: &WriteAccess) -> Result<Written, GatewayError> {

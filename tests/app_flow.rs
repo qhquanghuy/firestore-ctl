@@ -693,6 +693,14 @@ async fn indexes_request_reaches_list_indexes() {
     assert_eq!(fs.calls(), ["list_indexes"]);
 }
 
+#[tokio::test]
+async fn databases_request_reaches_list_databases() {
+    let fs = FakeFirestore::default();
+    let r = exec(&ctx_read_only(), &fs, Request::Databases).await;
+    assert_eq!(r, Ok(Output::Databases(vec!["d".parse().unwrap()])));
+    assert_eq!(fs.calls(), ["list_databases"]);
+}
+
 #[test]
 fn exit_codes() {
     let p = || path("users/u1");

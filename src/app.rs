@@ -4,9 +4,9 @@ use std::ops::ControlFlow;
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, Change, CollectionId, Cursor, DbTarget, DocPath, Document,
-    FieldPath, Fields, IndexAdvice, Limit, Plan, Query, Refusal, UpdateTime, Write, diff, project,
-    required_index,
+    AggregateQuery, Aggregation, Change, CollectionId, Cursor, DatabaseId, DbTarget, DocPath,
+    Document, FieldPath, Fields, IndexAdvice, Limit, Plan, Query, Refusal, UpdateTime, Write, diff,
+    project, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -20,6 +20,7 @@ pub enum Request {
     Aggregate(AggregateQuery),
     Collections(Option<DocPath>),
     Indexes(CollectionId),
+    Databases,
     Write(Write),
     // A read: it needs no write access.
     Preview(Write),
@@ -50,6 +51,7 @@ pub enum Output {
     Aggregate(AggregateResult),
     Collections(Vec<CollectionId>),
     Indexes(Vec<IndexInfo>),
+    Databases(Vec<DatabaseId>),
     Written {
         path: DocPath,
         result: Written,
@@ -95,6 +97,7 @@ enum Cleared {
     Aggregate(AggregateQuery),
     Collections(Option<DocPath>),
     Indexes(CollectionId),
+    Databases,
     Write(Write, WriteAccess),
     Preview(Write, DbTarget),
 }
@@ -111,6 +114,7 @@ impl Authorized {
             | Cleared::Aggregate(_)
             | Cleared::Collections(_)
             | Cleared::Indexes(_)
+            | Cleared::Databases
             | Cleared::Write(..)
             | Cleared::Preview(..) => None,
         }
@@ -131,6 +135,7 @@ pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
         Request::Aggregate(a) => Ok(Cleared::Aggregate(a)),
         Request::Collections(parent) => Ok(Cleared::Collections(parent)),
         Request::Indexes(c) => Ok(Cleared::Indexes(c)),
+        Request::Databases => Ok(Cleared::Databases),
     }
     .map(Authorized)
 }
@@ -187,6 +192,7 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .await
             .map(Output::Indexes)
             .map_err(AppError::Gateway),
+        Cleared::Databases => Ok(Output::Databases(Vec::new())),
     }
 }
 
