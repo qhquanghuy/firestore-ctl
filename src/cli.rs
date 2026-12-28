@@ -102,7 +102,7 @@ Environment:
 
 Completion:
   Add `source <(FIRECTL_COMPLETE=zsh firectl)` (or `FIRECTL_COMPLETE=bash`) to your rc file. TAB then
-  completes collection ids and field names from the database (needs --project or
+  completes database ids, and collection ids and field names from the database (needs --project or
   FIRECTL_PROJECT; answers are cached for 10 minutes in $XDG_CACHE_HOME/firectl).
 
 Output:

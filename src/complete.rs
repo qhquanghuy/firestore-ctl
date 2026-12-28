@@ -190,10 +190,6 @@ impl Invocation {
         Some(Cache::new(base, target, self.emulator.as_deref()))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once database_candidates is real")
-    )]
     fn project_cache(&self) -> Option<Cache> {
         let (base, target) = self.cache_base.as_ref().zip(self.target.as_ref())?;
         Some(Cache::for_project(base, &target.project))
@@ -311,12 +307,19 @@ fn collection_candidates(
 }
 
 fn database_candidates(
-    _inv: &Invocation,
-    _current: &str,
-    _now: SystemTime,
-    _fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
+    inv: &Invocation,
+    current: &str,
+    now: SystemTime,
+    fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
 ) -> Vec<CompletionCandidate> {
-    Vec::new()
+    listed_candidates(
+        inv,
+        inv.project_cache().as_ref(),
+        &databases_cache_name(inv.emulator.as_deref()),
+        current,
+        now,
+        fetch,
+    )
 }
 
 /// The ids of one cached list that start with what was typed.
@@ -612,12 +615,13 @@ fn escape_name(text: &str) -> String {
         .collect()
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called once database_candidates is real")
-)]
-fn databases_cache_name(_emulator: Option<&str>) -> String {
-    String::new()
+/// The list belongs to the project, so it is a file in the project folder. It cannot clash with a
+/// database folder: database ids hold no `.`.
+fn databases_cache_name(emulator: Option<&str>) -> String {
+    emulator.map_or_else(
+        || "databases".to_owned(),
+        |host| format!("databases-emulator-{}", escape_name(host)),
+    )
 }
 
 fn fields_cache_name(scope: &Scope) -> String {
