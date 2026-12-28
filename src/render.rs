@@ -861,6 +861,26 @@ mod tests {
         }
     }
 
+    // Linux refuses an argument of 128 KiB or more.
+    #[test]
+    fn data_too_long_for_one_argument_is_read_from_stdin() {
+        let filler = |len| "x".repeat(len);
+        for (len, command) in [
+            (131_071, format!("--data {}", filler(131_071))),
+            (
+                131_072,
+                format!("--data - <<'EOF'\n{}\nEOF", filler(131_072)),
+            ),
+        ] {
+            let given = words(&["--data", &filler(len)]);
+            let out = render_with(&unchanged(), Some(&given), &compact_json());
+            assert!(
+                parse(&out).get("command") == Some(&Json::String(command)),
+                "{len}"
+            );
+        }
+    }
+
     fn preview_texts() {
         assert_eq!(
             render_with(&updated(), Some(&update_words()), &table()),

@@ -1132,10 +1132,8 @@ fn dry_run_predicts_the_exit_code_and_the_changes_of_the_real_write() {
     }
 }
 
-#[test]
-#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
-fn the_guarded_command_applies_exactly_the_previewed_change() {
-    let emu = Emulator::project("dry-run-apply");
+/// `sh` with the built firectl on its `PATH` and writes enabled.
+fn shell(emu: &Emulator) -> Command {
     let binary = assert_cmd::cargo::cargo_bin("firectl");
     let search = std::env::var_os("PATH").unwrap_or_default();
     let search = std::env::join_paths(
@@ -1146,15 +1144,48 @@ fn the_guarded_command_applies_exactly_the_previewed_change() {
             .chain(std::env::split_paths(&search)),
     )
     .expect("a PATH");
-    let shell = |command: &str| {
-        let mut sh = Command::new("sh");
-        sh.args(["-c", command])
-            .env_remove("FIRECTL_TIMEOUT")
-            .env("XDG_CACHE_HOME", "/dev/null/firectl-test-cache")
-            .env("PATH", &search)
-            .env("FIRECTL_WRITABLE", format!("{}/(default)", emu.project));
-        exit_and_stdout(&mut sh).0
+    let mut sh = Command::new("sh");
+    sh.env_remove("FIRECTL_TIMEOUT")
+        .env("XDG_CACHE_HOME", "/dev/null/firectl-test-cache")
+        .env("PATH", &search)
+        .env("FIRECTL_WRITABLE", format!("{}/(default)", emu.project));
+    sh
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn the_guarded_command_of_a_large_document_runs() {
+    let emu = Emulator::project("dry-run-large");
+    // Over the 128 KiB Linux allows one argument, with what a shell could expand.
+    let blob = "x".repeat(200_000) + " it's $HOME `id` \\ \u{7f}\u{9b}";
+    let data = json!({ "blob": blob });
+    let preview = |format: &[&str]| {
+        let (code, out) = exit_and_stdout(
+            emu.firectl(&["set", "big/b1", "--data", "-", "--dry-run"])
+                .args(format)
+                .env_remove("FIRECTL_WRITABLE")
+                .write_stdin(data.to_string()),
+        );
+        assert_eq!(code, 0);
+        out
     };
+    let object = parse(&preview(&["--format", "json"]));
+    let command = object["command"].as_str().expect("command");
+    // The text a person copies holds the same command, unchanged.
+    let printed = format!("To apply exactly this:\n  {command}\n");
+    assert!(preview(&[]).ends_with(&printed), "the text differs");
+
+    // On stdin, as a person pastes it into a shell.
+    let (code, _) = exit_and_stdout(shell(&emu).write_stdin(command));
+    assert_eq!(code, 0, "command of {} bytes", command.len());
+    assert!(data_of(&emu, "big/b1") == Some(data), "other data written");
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn the_guarded_command_applies_exactly_the_previewed_change() {
+    let emu = Emulator::project("dry-run-apply");
+    let run = |command: &str| exit_and_stdout(shell(&emu).args(["-c", command])).0;
     for (i, case) in previewed_writes()
         .iter()
         .enumerate()
@@ -1169,7 +1200,7 @@ fn the_guarded_command_applies_exactly_the_previewed_change() {
 
         let real = seeded(&emu, &twin, case);
         emu.ok(&real.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!(shell(command), 0, "{command}");
+        assert_eq!(run(command), 0, "{command}");
         assert_eq!(data_of(&emu, &path), data_of(&emu, &twin), "{command}");
 
         // A write that changes nothing keeps `_updateTime`, so its guard still holds.
@@ -1180,7 +1211,7 @@ fn the_guarded_command_applies_exactly_the_previewed_change() {
         } else {
             5
         };
-        assert_eq!(shell(command), again, "again: {command}");
+        assert_eq!(run(command), again, "again: {command}");
     }
 }
 
