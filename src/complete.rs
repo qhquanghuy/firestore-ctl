@@ -339,7 +339,7 @@ fn collection_candidates(
     listed_candidates(
         inv,
         inv.cache().as_ref(),
-        "collections",
+        &below_cache_name(None),
         current,
         now,
         fetch,
@@ -398,22 +398,78 @@ fn starting_with(
         .collect()
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called once path_candidates is real")
-)]
-fn below_cache_name(_parent: Option<&AnyPath>) -> String {
-    String::new()
+/// The cache of the ids one level below `parent`. `escape_name` leaves no `-`, so these names stay
+/// apart from each other and from those of fields.
+fn below_cache_name(parent: Option<&AnyPath>) -> String {
+    match parent {
+        None => "collections".to_owned(),
+        Some(AnyPath::Doc(doc)) => format!("collections-d-{}", escape_name(&doc.to_string())),
+        Some(AnyPath::Collection(c)) => format!("docs-c-{}", escape_name(&c.to_string())),
+    }
 }
 
+/// One level below what was typed up to the last `/`, which is kept as typed.
 fn path_candidates(
     inv: &Invocation,
-    _kind: PathKind,
+    kind: PathKind,
     current: &str,
     now: SystemTime,
     fetch: impl FnOnce(&DbTarget, Option<&AnyPath>) -> Option<Vec<String>>,
 ) -> Vec<CompletionCandidate> {
-    collection_candidates(inv, current, now, |target| fetch(target, None))
+    let typed = match current.rsplit_once('/') {
+        None => None,
+        Some((head, _)) => match head.parse::<AnyPath>() {
+            // `AnyPath` forgives one trailing `/`, so `users//` would pass.
+            Ok(path) if !head.ends_with('/') => Some((head, path)),
+            Ok(_) | Err(_) => return Vec::new(),
+        },
+    };
+    let parent = typed.as_ref().map(|(_, path)| path);
+    let cache = inv.cache();
+    let ids = listed(
+        inv,
+        cache.as_ref(),
+        &below_cache_name(parent),
+        now,
+        |target| fetch(target, parent),
+    );
+    if matches!(parent, Some(AnyPath::Doc(_))) && !ids.is_empty() {
+        remember_groups(cache.as_ref(), &ids, now);
+    }
+    let documents = matches!(parent, Some(AnyPath::Collection(_)));
+    let end = if documents == (kind == PathKind::Collection) {
+        "/"
+    } else {
+        ""
+    };
+    let paths = ids.into_iter().map(|id| match &typed {
+        Some((head, _)) => format!("{head}/{id}{end}"),
+        None => format!("{id}{end}"),
+    });
+    starting_with(paths, current)
+}
+
+/// Firestore cannot list the collection ids of every depth, so those seen below documents are kept.
+const GROUPS_SEEN: &str = "groups-seen";
+
+fn seen_groups(cache: &Cache, now: SystemTime) -> Vec<String> {
+    cache
+        .read(GROUPS_SEEN, now)
+        .map(Entry::into_items)
+        .unwrap_or_default()
+}
+
+/// Runs on a cached answer too, so the 10 minutes start again on purpose.
+fn remember_groups(cache: Option<&Cache>, ids: &[String], now: SystemTime) {
+    let Some(cache) = cache else {
+        return;
+    };
+    let seen = seen_groups(cache, now)
+        .into_iter()
+        .chain(ids.iter().cloned())
+        .unique()
+        .collect();
+    cache.write(GROUPS_SEEN, now, &Entry::Found(seen));
 }
 
 fn group_candidates(
@@ -422,7 +478,17 @@ fn group_candidates(
     now: SystemTime,
     fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
 ) -> Vec<CompletionCandidate> {
-    collection_candidates(inv, current, now, fetch)
+    // `listed` checks this itself, but the seen list must stay silent too.
+    if inv.detached {
+        return Vec::new();
+    }
+    let cache = inv.cache();
+    let root = listed(inv, cache.as_ref(), &below_cache_name(None), now, fetch);
+    let seen = cache
+        .as_ref()
+        .map(|cache| seen_groups(cache, now))
+        .unwrap_or_default();
+    starting_with(root.into_iter().chain(seen).unique(), current)
 }
 
 /// zsh hands over the word with the quote it was opened with; the quote is left out of the
@@ -1678,6 +1744,12 @@ mod tests {
             (owned(&["orders", "shops", "stalls"]), 0)
         );
         assert_eq!(groups(&inv, "st", 300, None), (owned(&["stalls"]), 0));
+        // After a bash split nothing is offered, the seen list included.
+        let detached = Invocation {
+            detached: true,
+            ..invocation_in(dir.path(), "firectl --project p query")
+        };
+        assert_eq!(groups(&detached, "", 300, None), (none(), 0));
 
         let other = invocation_in(dir.path(), "firectl --project p --database other query");
         assert_eq!(groups(&other, "", 300, None), (none(), 1));
