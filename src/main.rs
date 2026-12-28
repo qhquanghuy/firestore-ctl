@@ -120,9 +120,9 @@ async fn run() -> ExitCode {
         let fs = grpc::connect(&target, deadline)
             .await
             .map_err(AppError::Gateway)?;
-        if let Some(q) = authorized.scan() {
+        if let Some((q, start)) = authorized.scan() {
             let mut stream = DocStream::new(opts, q.select.clone());
-            let end = app::scan(&fs, q, page_size, |docs| {
+            let end = app::scan_from(&fs, q, start, page_size, |docs| {
                 write_out(&mut io::stdout().lock(), &stream.page(&docs))
             })
             .await?;

@@ -103,6 +103,7 @@ firectl get users/u1
 firectl query users --where 'age >= 18' --where 'city == "New York"' --order-by age:desc --limit 20
 firectl query users --select name,address.city --offset 40
 firectl query users --all                        # every document, page by page (default: 100 documents)
+firectl query users --all --start-after users/u123   # resume after the last document a scan printed
 firectl query --group orders --where 'total > 100'     # every collection named "orders", any depth
 firectl query --group orders shops/s1            # only below one document
 firectl count users --where 'active == true' --sum balance --avg age
@@ -219,6 +220,9 @@ waits for the end. Closing the reader (`| head`) stops the scan with exit 0. An 
 first page leaves what was printed (json: an unclosed array) and exits with the error's code.
 The pages are separate reads, not one snapshot: a document written while the scan runs can be
 missed or seen twice.
+
+A scan that broke partway resumes with `--start-after <the last _path printed>`, on the same query.
+It keeps the order of `--order-by` and the filters. A start document that is gone exits 3.
 
 ### Guarded writes
 

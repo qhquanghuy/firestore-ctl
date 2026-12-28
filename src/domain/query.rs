@@ -130,6 +130,25 @@ pub enum Scope {
     },
 }
 
+impl Scope {
+    /// Is `doc` one the query reads? A group reads every depth below its parent, as Firestore's
+    /// `all_descendants` does.
+    #[must_use]
+    pub fn contains(&self, doc: &DocPath) -> bool {
+        match self {
+            Self::Collection(c) => doc.collection() == c,
+            Self::Group { parent, id } => {
+                let collection = doc.collection();
+                collection.id() == id
+                    && parent.as_ref().is_none_or(|parent| {
+                        std::iter::successors(collection.parent(), |d| d.collection().parent())
+                            .any(|ancestor| ancestor == parent)
+                    })
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limit(NonZeroU32);
 
@@ -173,11 +192,17 @@ fn is_inequality(op: Op) -> bool {
 }
 
 impl Query {
+    /// The direction of every order Firestore adds by itself: that of the last explicit one.
+    #[must_use]
+    pub fn implicit_direction(&self) -> Direction {
+        self.order.last().map_or(Direction::Asc, |o| o.direction)
+    }
+
     /// Firestore's implicit order made explicit, as the official SDKs normalise it. The document
     /// name, which ends it, is left to the adapter.
     #[must_use]
     pub fn scan_order(&self) -> Vec<OrderBy> {
-        let direction = self.order.last().map_or(Direction::Asc, |o| o.direction);
+        let direction = self.implicit_direction();
         let implicit = self
             .filters
             .iter()
@@ -576,6 +601,47 @@ mod tests {
                 ])
             );
             prop_assert_eq!(after(&["n.b"]), None);
+        }
+
+        #[test]
+        fn a_scope_contains_exactly_the_documents_it_reads(d in arb::doc_path()) {
+            let collection = |c: &str| Scope::Collection(c.parse().unwrap());
+            let group = |parent: Option<&str>, id: &str| Scope::Group {
+                parent: parent.map(|p| p.parse().unwrap()),
+                id: id.parse().unwrap(),
+            };
+            let examples = [
+                (collection("users"), "users/u1", true),
+                (collection("users"), "users/u1/orders/o1", false),
+                (collection("users"), "orders/o1", false),
+                (collection("users/u1/orders"), "users/u1/orders/o1", true),
+                (collection("users/u1/orders"), "users/u2/orders/o1", false),
+                (group(None, "orders"), "orders/o1", true),
+                (group(None, "orders"), "shops/s1/orders/o1", true),
+                (group(None, "orders"), "users/u1", false),
+                (group(Some("shops/s1"), "orders"), "shops/s1/orders/o1", true),
+                (group(Some("shops/s1"), "orders"), "shops/s1/x/y/orders/o2", true),
+                (group(Some("shops/s1"), "orders"), "shops/s2/orders/o1", false),
+                (group(Some("shops/s1"), "orders"), "orders/o1", false),
+                (group(Some("users/u1"), "users"), "users/u1/users/u2", true),
+                (group(Some("users/u1"), "users"), "users/u1", false),
+            ];
+            for (scope, doc, read) in examples {
+                prop_assert_eq!(scope.contains(&doc.parse().unwrap()), read, "{:?} {}", scope, doc);
+            }
+
+            let own = d.collection().id().clone();
+            let below = |parent: Option<&DocPath>| Scope::Group {
+                parent: parent.cloned(),
+                id: own.clone(),
+            };
+            prop_assert!(Scope::Collection(d.collection().clone()).contains(&d), "{d}");
+            prop_assert!(below(None).contains(&d), "{d}");
+            let ancestors = std::iter::successors(d.collection().parent(), |a| a.collection().parent());
+            for ancestor in ancestors {
+                prop_assert!(below(Some(ancestor)).contains(&d), "{ancestor} {d}");
+            }
+            prop_assert!(!below(Some(&d)).contains(&d), "{d}");
         }
     }
 }

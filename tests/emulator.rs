@@ -775,6 +775,136 @@ fn query_all_streams_every_document_once_and_stops_for_a_closed_reader() {
     assert_eq!(parse(&first)["_path"], "items/i00");
 }
 
+/// Resumes each query shape at its first, a middle and its last document.
+fn assert_every_shape_resumes(emu: &Emulator) {
+    let shapes: [&[&str]; 10] = [
+        &["items"],
+        &["items", "--order-by", "n:desc"],
+        &["items", "--where", "n >= 3"],
+        &["items", "--order-by", "tag"],
+        &["items", "--order-by", "tag:desc", "--order-by", "n"],
+        &["items", "--where", "tag != a", "--order-by", "n:desc"],
+        &["items", "--where", "n > 1", "--where", "n < 9"],
+        &["items", "--where", "tag in [a, b]", "--order-by", "n"],
+        &["items", "--order-by", "n", "--select", "tag"],
+        &["--group", "orders"],
+    ];
+    let run = |shape: &[&str], tail: &[&str]| emu.ok(&[&["query"], shape, tail].concat());
+    // Every shape pages like one call before any resume is compared with it.
+    let results = shapes.map(|shape| {
+        let one_call = run(shape, &["--limit", "1000"]);
+        assert!(one_call.contains("_path"), "{shape:?}: {one_call}");
+        let paged = run(shape, &["--all", "--page-size", "2"]);
+        assert_eq!(paged, one_call, "{shape:?}");
+        (shape, one_call)
+    });
+    for (shape, one_call) in results {
+        let lines: Vec<&str> = one_call.split_inclusive('\n').collect();
+        for k in [0, lines.len() / 2, lines.len() - 1] {
+            let printed = parse(lines[k]);
+            let start = printed["_path"].as_str().expect("_path");
+            let resumed = run(
+                shape,
+                &["--all", "--page-size", "2", "--start-after", start],
+            );
+            assert_eq!(resumed, lines[k + 1..].concat(), "{shape:?} after {start}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn query_all_start_after_resumes_where_a_scan_stopped() {
+    let emu = Emulator::project("resume");
+    let tags = ["a", "b", "c"];
+    for i in 0..12 {
+        let mut data = json!({"n": i, "tag": tags[i % 3]});
+        if i % 2 == 0 {
+            data["a"] = json!({"b": i});
+        }
+        emu.create(&format!("items/i{i:02}"), &data);
+    }
+    for path in ["shops/s1/orders/o1", "shops/s2/orders/o1", "orders/o1"] {
+        emu.create(path, &json!({"n": 1}));
+    }
+    assert_every_shape_resumes(&emu);
+
+    let offset = emu.records(&[
+        "query",
+        "items",
+        "--order-by",
+        "n",
+        "--all",
+        "--start-after",
+        "items/i03",
+        "--offset",
+        "2",
+    ]);
+    assert_eq!(
+        paths(&offset),
+        [
+            "items/i06",
+            "items/i07",
+            "items/i08",
+            "items/i09",
+            "items/i10",
+            "items/i11"
+        ]
+    );
+
+    // A start document the filters leave out: only its position counts.
+    let later = emu.records(&[
+        "query",
+        "items",
+        "--where",
+        "n >= 6",
+        "--all",
+        "--page-size",
+        "2",
+        "--start-after",
+        "items/i02",
+    ]);
+    assert_eq!(
+        paths(&later),
+        [
+            "items/i06",
+            "items/i07",
+            "items/i08",
+            "items/i09",
+            "items/i10",
+            "items/i11"
+        ]
+    );
+    let tagged = emu.records(&[
+        "query",
+        "items",
+        "--where",
+        "tag == a",
+        "--all",
+        "--start-after",
+        "items/i04",
+    ]);
+    assert_eq!(paths(&tagged), ["items/i06", "items/i09"]);
+
+    emu.fails_with(&["query", "items", "--all", "--start-after", "items/zz"], 3);
+    emu.fails_with(
+        &[
+            "query",
+            "items",
+            "--order-by",
+            "a.b",
+            "--all",
+            "--start-after",
+            "items/i01",
+        ],
+        2,
+    );
+    emu.fails_with(
+        &["query", "items", "--all", "--start-after", "orders/o1"],
+        2,
+    );
+}
+
 #[test]
 #[ignore = "needs FIRESTORE_EMULATOR_HOST"]
 fn references_into_another_database_roundtrip() {

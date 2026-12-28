@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use firectl::domain::{
     AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldOp,
-    Fields, Guard, Op, Query, Scope, SetMode, Timestamp, UpdateTime, Value, Write,
+    Fields, Guard, Op, Query, SetMode, Timestamp, UpdateTime, Value, Write,
 };
 use firectl::policy::WriteAccess;
 use firectl::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -117,7 +117,7 @@ impl FakeFirestore {
             .borrow()
             .values()
             .filter(|d| after.is_none_or(|c| d.path > *c.last()))
-            .filter(|d| in_scope(&q.scope, d))
+            .filter(|d| q.scope.contains(&d.path))
             .filter(|d| {
                 q.filters
                     .iter()
@@ -212,18 +212,6 @@ fn current_items(fields: &Fields, segments: &[String]) -> Vec<Value> {
             _ => Vec::new(),
         },
         _ => Vec::new(),
-    }
-}
-
-fn in_scope(scope: &Scope, d: &Document) -> bool {
-    match scope {
-        Scope::Collection(c) => d.path.collection() == c,
-        Scope::Group { parent, id } => {
-            d.path.collection().id() == id
-                && parent
-                    .as_ref()
-                    .is_none_or(|p| d.path.collection().parent() == Some(p))
-        }
     }
 }
 

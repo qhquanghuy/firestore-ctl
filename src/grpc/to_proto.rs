@@ -136,7 +136,7 @@ pub(super) fn page_query(
                 field: Some(FieldReference {
                     field_path: "__name__".to_owned(),
                 }),
-                direction: direction(q.order.last().map_or(Direction::Asc, |o| o.direction)),
+                direction: direction(q.implicit_direction()),
             });
             values.push(value(&Value::Ref(after.last().clone()), t));
         }

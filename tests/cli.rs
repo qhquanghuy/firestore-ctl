@@ -139,6 +139,19 @@ fn help_documents_paging_and_hides_the_page_size() {
 }
 
 #[test]
+fn help_documents_start_after() {
+    firectl()
+        .args(["query", "--help"])
+        .assert()
+        .success()
+        .stdout(
+            contains("--start-after <DOC>").and(contains("the last `_path` a broken scan printed")),
+        );
+    let offered = candidates(&["firectl", "query", "users", "--"]);
+    assert!(offered.contains(&"--start-after".to_owned()), "{offered:?}");
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([

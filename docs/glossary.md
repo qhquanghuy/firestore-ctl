@@ -53,6 +53,7 @@ Add a term here before introducing a new concept; rename code when a term change
 | scan | `query --all`: the query read page by page, each page starting after the cursor of the one before. Each page is one call with its own call deadline. | `app::scan` (app.rs) |
 | page | The documents one call of a scan returns, at most 300. | `Limit::PAGE` (domain/query.rs) |
 | cursor | The order values and doc path of the last document of a page; the next page starts after it. | `Cursor` (domain/query.rs) |
+| resume | `query --all --start-after <doc>`: a scan that starts after a given document, as if that document had ended a page. Its cursor is read from that document, one more call. | `app::scan_from` (app.rs) |
 | index advice | What firectl prints when a query needs a missing index: a composite `gcloud` command, or (single-field) a description + console URL. | `IndexAdvice` (domain/index.rs) |
 
 ## Writes
