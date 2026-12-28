@@ -102,7 +102,7 @@ Add a term here before introducing a new concept; rename code when a term change
 | credential source | Exactly one per run: emulator (`Bearer owner`), ADC (google-cloud-auth), or `gcloud auth print-access-token`. No silent fallback. |
 | ADC | Application Default Credentials: `GOOGLE_APPLICATION_CREDENTIALS`, `~/.config/gcloud/application_default_credentials.json`, or GCP metadata. |
 | call deadline | The longest one Firestore call may take, stream drains included; each page of a scan is one call: `--timeout` / `FIRECTL_TIMEOUT` (`30s`, `5m`), default `60s`. A call past it exits 1. Code: `CallDeadline` (domain/duration.rs). Getting a token and opening the channel have fixed limits. |
-| routing headers | `google-cloud-resource-prefix` + `x-goog-request-params`, so requests reach the named database. |
+| routing headers | `google-cloud-resource-prefix` + `x-goog-request-params`, so requests reach the named database. The database list (`firectl databases` and its lookup) sends no `google-cloud-resource-prefix`: it belongs to the project. |
 | emulator | Local Firestore (`FIRESTORE_EMULATOR_HOST`); used by the end-to-end tests. |
 
 ## Completion
@@ -110,8 +110,8 @@ Add a term here before introducing a new concept; rename code when a term change
 | Term | Meaning |
 |---|---|
 | dynamic completion | The shell calls `firectl` on TAB (`FIRECTL_COMPLETE=zsh|bash`) to get candidates. |
-| lookup | Read-only Firestore call made during completion (list collections, sample fields), 2 s limit. |
-| completion cache | `~/.cache/firectl/<project>/<database>/`: answers kept 10 min, failures 60 s (negative cache). |
+| lookup | Read-only Firestore call made during completion (list databases, list collections, sample fields), 2 s limit. |
+| completion cache | `~/.cache/firectl/<project>/<database>/`: answers kept 10 min, failures 60 s (negative cache). The database ids of a project are kept beside, in `~/.cache/firectl/<project>/databases.json`, and in `databases-emulator-<host>.json` for each emulator host. |
 
 ## Quality
 

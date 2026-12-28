@@ -153,6 +153,20 @@ Terms: see `glossary.md`.
     - Resuming without the read when the order is the document name alone. It would let a deleted document
       resume, at the cost of a second rule.
     - Printing a cursor token for resuming. It would be a new output record that scripts must keep.
+- **`firectl databases` lists the database ids of the project (#13).**
+  - One Admin API `ListDatabases` call for the project of `--project`/`FIRECTL_PROJECT`, with its own call
+    deadline. It prints the ids, one per line in jsonl, like `collections`; `--format json` prints one array,
+    `--format table` a `database` column. Firestore's order is kept.
+  - Only ids: an id is what `--database` takes. Location and type are left out;
+    `gcloud firestore databases list` shows them.
+  - It names no database, so it works when the one in `--database`, `FIRECTL_DATABASE` or `(default)` does not
+    exist: a project with only named databases has no `(default)`.
+  - When Firestore reports locations it could not reach, the command fails (exit 1) and names them, instead of
+    printing a list that looks complete.
+  - It needs permission to list the databases of the project, which a role for reading documents alone may not
+    give: without it, exit 8.
+  - The tests use the fake only; the owner checks it once against a real project, also with a database that
+    does not exist.
 - **Output format.**
   - jsonl is the default, on a terminal and in a pipe, with the two exceptions below: one compact JSON value
     per line (a document, a collection id, an index, a count, a write result). Humans and agents see the same
@@ -188,7 +202,9 @@ Terms: see `glossary.md`.
   - Otherwise `gcloud auth print-access-token`.
   - If ADC exists but fails, report the failure; never switch to the human's (possibly more privileged) gcloud identity.
 - **Named-database routing on every call:** the `google-cloud-resource-prefix` header plus per-call
-  `x-goog-request-params`. Requests must never land on `(default)` by accident.
+  `x-goog-request-params`. Requests must never land on `(default)` by accident. The one exception is the
+  database list (`firectl databases` and the `--database` lookup): it belongs to the project, so its
+  connection sends no `google-cloud-resource-prefix` (#13).
 - **Limits:** 10 s to get a token and 5 s to open the channel are fixed: slowness there is a broken
   setup. A hung call must not hang an agent.
   - Each Firestore call, stream drains included, has a deadline: 60 s by default, set with `--timeout` or
@@ -214,6 +230,9 @@ Terms: see `glossary.md`.
   - Panics are silenced only in release builds, so tests still see them.
 - **Cache** under `~/.cache/firectl`: answers for 10 min, failures for 60 s, so offline TABs don't stall
   every time. The cache key includes the emulator host, and directories are 0700.
+- **`--database` completes database ids.** They come from the same `ListDatabases` lookup, which names no
+  database, cached per project (not per database) for 10 minutes, apart for each emulator host. The database
+  typed or set in `FIRECTL_DATABASE` does not change the answer.
 - **bash.**
   - Candidates are shell-escaped for the cursor's quote state.
   - When the quote state is unknown, only plain names are offered (fail closed).
