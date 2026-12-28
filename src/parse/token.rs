@@ -30,6 +30,12 @@ pub fn parse_token(s: &str) -> Result<Value, ParseError> {
     }
 }
 
+/// The inverse of [`parse_token`].
+#[must_use]
+pub fn print_token(_v: &Value) -> Option<String> {
+    None
+}
+
 fn quoted(token: &str, body: &str) -> Result<String, ParseError> {
     let mut out = String::new();
     let mut chars = body.chars();
@@ -118,7 +124,56 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::arb;
+    use crate::domain::{Fields, GeoPoint, arb};
+
+    #[test]
+    fn a_printed_token_parses_back_to_its_value() {
+        let text = |s: &str| Value::String(s.to_owned());
+        let reference = |p: &str| Value::Ref(p.parse().unwrap());
+        for (value, printed) in [
+            (text("pro"), "pro"),
+            (text("007"), "007"),
+            (text("free text"), "\"free text\""),
+            (text("18"), "\"18\""),
+            (text("true"), "\"true\""),
+            (text(""), "\"\""),
+            (Value::Int(-7), "-7"),
+            (Value::Double(1.5), "1.5e0"),
+            (
+                Value::Array(vec![text("a"), text("b c"), Value::Int(3)]),
+                "[a, \"b c\", 3]",
+            ),
+            (reference("c/a,b"), "ref:c/a,b"),
+            (
+                Value::Array(vec![reference("my coll/a b")]),
+                "[ref:my coll/a b]",
+            ),
+        ] {
+            assert_eq!(print_token(&value).as_deref(), Some(printed), "{value:?}");
+        }
+        for value in [
+            Value::Bytes(vec![1]),
+            Value::Geo(GeoPoint::new(1.0, 2.0).unwrap()),
+            Value::Map(Fields::new()),
+            Value::Double(f64::NAN),
+            reference("c/ "),
+            Value::Array(vec![reference("c/a,b")]),
+            Value::Array(vec![reference("c/a\"b")]),
+        ] {
+            assert_eq!(print_token(&value), None, "{value:?}");
+        }
+        proptest!(arb::config(), |(v in arb::token_value())| {
+            let printed = print_token(&v);
+            prop_assert!(printed.is_some(), "not printed: {:?}", v);
+            let parsed = parse_token(&printed.unwrap_or_default());
+            prop_assert!(
+                parsed.as_ref().is_ok_and(|p| arb::same(p, &v)),
+                "{:?} read back as {:?}",
+                v,
+                parsed
+            );
+        });
+    }
 
     #[test]
     fn typed_tokens() {

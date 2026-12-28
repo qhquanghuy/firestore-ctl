@@ -10,7 +10,7 @@ use proptest::sample::select;
 
 use super::{
     CallDeadline, CollectionId, CollectionPath, DbTarget, DocId, DocPath, DocResourceName,
-    Document, FieldPath, Fields, GeoPoint, Timestamp, UpdateTime, Value,
+    Document, FieldOp, FieldPath, Fields, GeoPoint, Timestamp, UpdateTime, Value,
 };
 
 // No persistence: the nix build drops `proptest-regressions/`, so a replay file would only hide
@@ -352,6 +352,48 @@ fn non_array(depth: u32) -> BoxedStrategy<Value> {
 
 pub(crate) fn value() -> BoxedStrategy<Value> {
     value_at(3)
+}
+
+// The leaves a `--set` token can write; the value of a field op is trimmed, so a reference must
+// not end with whitespace.
+fn token_leaf(refs: impl Strategy<Value = DocPath> + 'static) -> BoxedStrategy<Value> {
+    let trimmed = refs.prop_filter("a reference without trailing whitespace", |p| {
+        !p.to_string().ends_with(char::is_whitespace)
+    });
+    prop_oneof![
+        1 => Just(Value::Null),
+        1 => any::<bool>().prop_map(Value::Bool),
+        2 => int().prop_map(Value::Int),
+        2 => double().prop_filter("finite", |d| d.is_finite()).prop_map(Value::Double),
+        4 => text().prop_map(Value::String),
+        1 => timestamp().prop_map(Value::Timestamp),
+        3 => trimmed.prop_map(Value::Ref),
+    ]
+    .boxed()
+}
+
+// A list splits on `,` and refuses a stray `"`, and a reference cannot be quoted.
+fn array_element() -> BoxedStrategy<Value> {
+    token_leaf(doc_path().prop_filter("a reference a list can hold", |p| {
+        !p.to_string().contains([',', '"'])
+    }))
+}
+
+pub(crate) fn token_value() -> BoxedStrategy<Value> {
+    prop_oneof![
+        6 => token_leaf(doc_path()),
+        1 => vec(array_element(), 0..=4).prop_map(Value::Array),
+    ]
+    .boxed()
+}
+
+pub(crate) fn field_op() -> impl Strategy<Value = FieldOp> {
+    let elements = || vec(array_element(), 1..=4);
+    prop_oneof![
+        (field_path(), token_value()).prop_map(|(f, v)| FieldOp::Set(f, v)),
+        (field_path(), elements()).prop_map(|(f, xs)| FieldOp::ArrayUnion(f, xs)),
+        (field_path(), elements()).prop_map(|(f, xs)| FieldOp::ArrayRemove(f, xs)),
+    ]
 }
 
 // One level shallower than `value`: a document's `data` is itself a map.
@@ -803,6 +845,68 @@ mod tests {
         reaches(&secs, "under a minute", |s| *s < 60);
         reaches(&secs, "whole minutes", |s| s % 60 == 0);
         reaches(&secs, "beyond u32 seconds", |s| *s > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn token_values_reach_their_classes() {
+        let values = sample(&token_value());
+        let bare = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphabetic() || "_./@-".contains(c))
+        };
+        reaches(&values, "null", |v| matches!(v, Value::Null));
+        reaches(&values, "bool", |v| matches!(v, Value::Bool(_)));
+        reaches(&values, "int", |v| matches!(v, Value::Int(_)));
+        reaches(&values, "double", |v| matches!(v, Value::Double(_)));
+        reaches(
+            &values,
+            "bare string",
+            |v| matches!(v, Value::String(s) if bare(s)),
+        );
+        reaches(
+            &values,
+            "quoted string",
+            |v| matches!(v, Value::String(s) if !bare(s)),
+        );
+        reaches(&values, "timestamp", |v| matches!(v, Value::Timestamp(_)));
+        reaches(&values, "ref", |v| matches!(v, Value::Ref(_)));
+        reaches(
+            &values,
+            "ref with a space in an id",
+            |v| matches!(v, Value::Ref(p) if p.to_string().contains(' ')),
+        );
+        reaches(
+            &values,
+            "array",
+            |v| matches!(v, Value::Array(xs) if !xs.is_empty()),
+        );
+    }
+
+    #[test]
+    fn field_ops_reach_their_classes() {
+        let ops = sample(&field_op());
+        reaches(&ops, "set", |op| matches!(op, FieldOp::Set(..)));
+        reaches(
+            &ops,
+            "union of one",
+            |op| matches!(op, FieldOp::ArrayUnion(_, xs) if xs.len() == 1),
+        );
+        reaches(
+            &ops,
+            "union of several",
+            |op| matches!(op, FieldOp::ArrayUnion(_, xs) if xs.len() > 1),
+        );
+        reaches(
+            &ops,
+            "remove of one",
+            |op| matches!(op, FieldOp::ArrayRemove(_, xs) if xs.len() == 1),
+        );
+        reaches(
+            &ops,
+            "remove of several",
+            |op| matches!(op, FieldOp::ArrayRemove(_, xs) if xs.len() > 1),
+        );
     }
 
     #[test]

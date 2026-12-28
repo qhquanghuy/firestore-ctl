@@ -46,6 +46,12 @@ impl FromStr for FieldOp {
     }
 }
 
+/// The inverse of [`FieldOp::from_str`].
+#[must_use]
+pub fn print_field_op(_op: &FieldOp) -> Option<String> {
+    None
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Set,
@@ -99,6 +105,33 @@ mod tests {
 
     fn op(s: &str) -> FieldOp {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn a_printed_field_op_parses_back_to_itself() {
+        for written in [
+            "plan=pro",
+            "tags+=beta",
+            "tags-=[a, b]",
+            "`my-field`=3",
+            "note=\"a=b\"",
+            "r+=ref:c/a,b",
+        ] {
+            assert_eq!(print_field_op(&op(written)).as_deref(), Some(written));
+        }
+        let comma = Value::Ref("c/a,b".parse().unwrap());
+        for unwritable in [
+            FieldOp::ArrayUnion(fp("tags"), vec![]),
+            FieldOp::ArrayUnion(fp("r"), vec![comma, Value::Int(1)]),
+            FieldOp::ArrayUnion(fp("x"), vec![Value::Array(vec!["a".into()])]),
+        ] {
+            assert_eq!(print_field_op(&unwritable), None, "{unwritable:?}");
+        }
+        proptest!(arb::config(), |(op in arb::field_op())| {
+            let printed = print_field_op(&op);
+            prop_assert!(printed.is_some(), "not printed: {:?}", op);
+            prop_assert_eq!(printed.unwrap_or_default().parse::<FieldOp>(), Ok(op));
+        });
     }
 
     #[test]
