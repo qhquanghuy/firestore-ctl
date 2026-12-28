@@ -1,3 +1,5 @@
+use itertools::Itertools as _;
+
 use super::field::{FieldPath, FieldPathError};
 use super::value::{Fields, Value};
 
@@ -11,8 +13,37 @@ pub struct Change {
 
 /// One change per field that differs, sorted by field path. Non-empty maps on both sides are
 /// compared field by field, anything else as a whole.
-pub fn diff(_before: &Fields, _after: &Fields) -> Result<Vec<Change>, FieldPathError> {
-    Ok(Vec::new())
+pub fn diff(before: &Fields, after: &Fields) -> Result<Vec<Change>, FieldPathError> {
+    diff_below(&[], before, after)
+}
+
+fn diff_below(
+    parent: &[String],
+    before: &Fields,
+    after: &Fields,
+) -> Result<Vec<Change>, FieldPathError> {
+    before
+        .keys()
+        .merge(after.keys())
+        .dedup()
+        .map(|key| {
+            let segments: Vec<String> = parent.iter().chain([key]).cloned().collect();
+            match (before.get(key), after.get(key)) {
+                (Some(Value::Map(b)), Some(Value::Map(a))) if !b.is_empty() && !a.is_empty() => {
+                    diff_below(&segments, b, a)
+                }
+                (b, a) if b.zip(a).is_some_and(|(b, a)| same(b, a)) => Ok(Vec::new()),
+                (b, a) => FieldPath::from_segments(segments).map(|field| {
+                    vec![Change {
+                        field,
+                        before: b.cloned(),
+                        after: a.cloned(),
+                    }]
+                }),
+            }
+        })
+        .flatten_ok()
+        .collect()
 }
 
 // Typed JSON writes every NaN as `"NaN"`, so a NaN's sign and payload do not survive it; every

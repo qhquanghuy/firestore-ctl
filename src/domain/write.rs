@@ -1,6 +1,7 @@
 use itertools::Itertools as _;
 use thiserror::Error;
 
+use super::diff::same;
 use super::document::Document;
 use super::field::FieldPath;
 use super::nonempty::NonEmptyVec;
@@ -119,11 +120,60 @@ pub struct Plan {
 
 impl Write {
     /// What Firestore does with this write, by the rules on `Firestore::write`.
-    pub fn plan(&self, _current: Option<&Document>) -> Result<Plan, Refusal> {
-        Ok(Plan {
-            after: None,
-            guarded: self.clone(),
-        })
+    pub fn plan(&self, current: Option<&Document>) -> Result<Plan, Refusal> {
+        match current {
+            Some(doc) => self.plan_on(doc),
+            None => self.plan_on_nothing(),
+        }
+    }
+
+    fn plan_on(&self, doc: &Document) -> Result<Plan, Refusal> {
+        if self.guard().is_some_and(|t| *t != doc.update_time) {
+            return Err(Refusal::Changed);
+        }
+        let since = Guard::UnchangedSince(doc.update_time);
+        let (after, guarded) = match self {
+            Self::Set(w) => {
+                let (after, mode) = match w.mode {
+                    SetMode::Create => return Err(Refusal::Exists),
+                    SetMode::Overwrite(_) => (w.data.clone(), SetMode::Overwrite(since)),
+                    SetMode::Merge(_) => (merged(doc.data.clone(), &w.data), SetMode::Merge(since)),
+                };
+                (Some(after), Self::Set(SetDoc { mode, ..w.clone() }))
+            }
+            Self::Update(w) => (
+                Some(w.ops.iter().fold(doc.data.clone(), applied)),
+                Self::Update(UpdateDoc {
+                    guard: since,
+                    ..w.clone()
+                }),
+            ),
+            Self::Delete(w) => (
+                None,
+                Self::Delete(DeleteDoc {
+                    guard: since,
+                    ..w.clone()
+                }),
+            ),
+        };
+        Ok(Plan { after, guarded })
+    }
+
+    // There is no update time to guard on, so the guarded form of a set is a create.
+    fn plan_on_nothing(&self) -> Result<Plan, Refusal> {
+        if self.guard().is_some() {
+            return Err(Refusal::Changed);
+        }
+        match self {
+            Self::Set(w) => Ok(Plan {
+                after: Some(w.data.clone()),
+                guarded: Self::Set(SetDoc {
+                    mode: SetMode::Create,
+                    ..w.clone()
+                }),
+            }),
+            Self::Update(_) | Self::Delete(_) => Err(Refusal::Missing),
+        }
     }
 
     #[must_use]
@@ -145,6 +195,116 @@ impl Write {
             Self::Update(w) => w.guard.unchanged_since(),
             Self::Delete(w) => w.guard.unchanged_since(),
         }
+    }
+}
+
+fn map_of(v: Option<Value>) -> Fields {
+    if let Some(Value::Map(m)) = v {
+        m
+    } else {
+        Fields::new()
+    }
+}
+
+fn items_of(v: Option<Value>) -> Vec<Value> {
+    if let Some(Value::Array(items)) = v {
+        items
+    } else {
+        Vec::new()
+    }
+}
+
+// The leaves of the adapter's merge mask: a non-empty map merges field by field, anything else
+// replaces.
+fn merged(mut current: Fields, data: &Fields) -> Fields {
+    for (key, value) in data {
+        let value = if let Value::Map(m) = value
+            && !m.is_empty()
+        {
+            Value::Map(merged(map_of(current.remove(key)), m))
+        } else {
+            value.clone()
+        };
+        current.insert(key.clone(), value);
+    }
+    current
+}
+
+fn applied(fields: Fields, op: &FieldOp) -> Fields {
+    changed_at(fields, op.path().segments(), |old| match op {
+        FieldOp::Set(_, v) => v.clone(),
+        FieldOp::ArrayUnion(_, add) => {
+            Value::Array(add.iter().fold(items_of(old), |mut items, v| {
+                if !items.iter().any(|item| same_in_array(item, v)) {
+                    items.push(v.clone());
+                }
+                items
+            }))
+        }
+        FieldOp::ArrayRemove(_, gone) => Value::Array(
+            items_of(old)
+                .into_iter()
+                .filter(|item| !gone.iter().any(|v| same_in_array(item, v)))
+                .collect(),
+        ),
+    })
+}
+
+// Creates the maps on the way and replaces what is not one.
+fn changed_at(
+    mut fields: Fields,
+    path: &[String],
+    change: impl FnOnce(Option<Value>) -> Value,
+) -> Fields {
+    if let Some((key, rest)) = path.split_first() {
+        let old = fields.remove(key);
+        let new = if rest.is_empty() {
+            change(old)
+        } else {
+            Value::Map(changed_at(map_of(old), rest, change))
+        };
+        fields.insert(key.clone(), new);
+    }
+    fields
+}
+
+// Firestore's equality for array-union and array-remove (`append_missing_elements`).
+fn same_in_array(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        // The decimal text of a whole double is exact, which a cast is not.
+        (Value::Int(i), Value::Double(d)) | (Value::Double(d), Value::Int(i)) => {
+            d.fract() == 0.0 && format!("{d:.0}").parse() == Ok(*i)
+        }
+        #[expect(
+            clippy::float_cmp,
+            reason = "Firestore compares array elements exactly"
+        )]
+        (Value::Double(x), Value::Double(y)) => x == y || (x.is_nan() && y.is_nan()),
+        (Value::Array(xs), Value::Array(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_in_array(x, y))
+        }
+        (Value::Map(xs), Value::Map(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((ka, x), (kb, y))| ka == kb && same_in_array(x, y))
+        }
+        (
+            Value::Null
+            | Value::Bool(_)
+            | Value::Int(_)
+            | Value::Double(_)
+            | Value::String(_)
+            | Value::Timestamp(_)
+            | Value::Bytes(_)
+            | Value::Ref(_)
+            | Value::ForeignRef(_)
+            | Value::Geo(_)
+            | Value::Array(_)
+            | Value::Map(_),
+            _,
+        ) => same(a, b),
     }
 }
 
