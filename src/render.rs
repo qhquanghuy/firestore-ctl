@@ -1252,6 +1252,22 @@ mod tests {
     }
 
     #[test]
+    fn databases_render_as_ids() {
+        let o = Output::Databases(vec![
+            "(default)".parse().unwrap(),
+            "jobs-db".parse().unwrap(),
+        ]);
+        assert_eq!(render(&o, &jsonl()), "\"(default)\"\n\"jobs-db\"\n");
+        assert_eq!(
+            parse(&render(&o, &compact_json())),
+            json!(["(default)", "jobs-db"])
+        );
+        let t = render(&o, &table());
+        assert!(t.lines().nth(1).unwrap().contains("database"));
+        assert!(t.contains("(default)") && t.contains("jobs-db"));
+    }
+
+    #[test]
     fn indexes_render_fields_and_state() {
         let q = Query {
             scope: Scope::Collection("users".parse().unwrap()),

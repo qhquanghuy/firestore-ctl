@@ -434,6 +434,9 @@ pub enum Cmd {
         #[arg(add = collection_completer())]
         collection: CollectionId,
     },
+    /// List the database ids of the project.
+    #[command(after_long_help = SEE_ROOT_HELP)]
+    Databases,
     /// Write a whole document. Creates it; fails with exit 4 if it exists, unless
     /// --overwrite or --merge.
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -517,6 +520,7 @@ impl Cmd {
             | Self::Count { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
+            | Self::Databases
             | Self::Completions { .. } => false,
         }
     }
@@ -540,6 +544,7 @@ impl Cmd {
             | Self::Count { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
+            | Self::Databases
             | Self::Completions { .. } => Format::Jsonl,
         }
     }
@@ -770,6 +775,7 @@ impl Cli {
             })),
             Cmd::Collections { parent } => Ok(Request::Collections(parent)),
             Cmd::Indexes { collection } => Ok(Request::Indexes(collection)),
+            Cmd::Databases => Err(AppError::Input("databases".to_owned())),
             Cmd::Set {
                 path,
                 data,
@@ -1473,6 +1479,15 @@ mod tests {
     fn completions_is_not_a_request() {
         let cli = Cli::try_parse_from(["firectl", "completions", "bash"]).unwrap();
         assert!(matches!(cli.into_request(empty()), Err(AppError::Input(_))));
+    }
+
+    #[test]
+    fn databases_is_a_read_that_takes_no_argument() {
+        assert_eq!(request(&["databases"]), Ok(Request::Databases));
+        let cli = parsed(&["databases"]);
+        assert!(!cli.cmd.is_write());
+        assert_eq!(cli.cmd.default_format(), Format::Jsonl);
+        assert!(Cli::try_parse_from(["firectl", "--project", "p", "databases", "extra"]).is_err());
     }
 
     const T: &str = "2026-01-05T10:00:00.123456789Z";

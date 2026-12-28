@@ -586,6 +586,22 @@ fn a_call_past_its_deadline_exits_1_with_its_own_message() {
 }
 
 #[test]
+fn databases_stops_at_the_call_deadline() {
+    // Nobody accepts from it, so the channel opens and no answer ever comes.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    firectl()
+        .env(
+            "FIRESTORE_EMULATOR_HOST",
+            silent.local_addr().unwrap().to_string(),
+        )
+        .timeout(std::time::Duration::from_secs(10))
+        .args(["--project", "p", "--timeout", "1s", "databases"])
+        .assert()
+        .code(1)
+        .stderr("call exceeded 1s; raise --timeout\n");
+}
+
+#[test]
 fn an_invalid_timeout_is_a_usage_error() {
     firectl()
         .args(["--project", "p", "--timeout", "0s", "get", "users/u1"])
