@@ -43,6 +43,36 @@ Terms: see `glossary.md`.
   - A guard (`--if-unchanged-since`) fails with exit 5 if the document is missing or changed.
 - **Implicit guard.** A full document carrying `_updateTime`, fed to `set --overwrite/--merge`, is guarded by
   that time automatically; `--force` skips the guard. This protects agents' get → edit → set from lost updates.
+- **`--dry-run` previews a write (#10).**
+  - `set`, `update` and `delete` take `--dry-run`. firectl reads the document once (one call, with its own
+    deadline) and writes nothing. It is a read: it works where writes are disabled, and a malformed write list
+    does not stop it. An agent prepares, a human applies.
+  - It prints each changed field, `~` changed, `+` added, `-` removed, with the value before and after. Nested
+    maps are compared field by field, arrays as whole values. `delete` and `set --overwrite` list every field
+    they remove.
+  - It predicts the outcome as Firestore decides it from the document: a create of an existing document exits 4,
+    an update or delete of a missing one exits 3, a guard that does not match exits 5 (the implicit guard of a
+    document from `get` included). The preview exits with that code, and with 0 when the write would succeed
+    (owner decision 2026-12-28: an agent or a script sees the failure without reading the text). Errors
+    Firestore raises on the data itself (an empty field name, a document too large) are not predicted; the real
+    write exits 1 there.
+  - array-union and array-remove follow Firestore's documented rule: union appends each element not already
+    present, remove drops every equal element, and a field that is not an array becomes an array. Here equal
+    numbers of different types are equal (`1` and `1.0`, `0.0` and `-0.0`), NaN equals NaN, null equals null.
+    For the changes a preview lists, `1` to `1.0` is a change: the stored type changed.
+  - When the write would succeed, it prints a command that applies exactly that change: the same write guarded by
+    the document's `_updateTime`, so it exits 5 if the document changed meanwhile. A document that does not
+    exist yet has no update time to guard on, so its command is a plain create of the predicted fields, which
+    exits 4 if the document was created meanwhile. The command names `--project=` and `--database=`, so it
+    writes where the preview read, whatever the environment of the person who runs it. It is quoted for bash and
+    zsh; a command whose values hold a control character needs one of them, a POSIX `sh` does not read that
+    quoting.
+  - Text by default, for the human who reads and runs the command; `--format json` (or `jsonl`) prints one
+    object for scripts and agents: `_path`, `_updateTime` (null without a document), `changes` (`field`,
+    `before`, `after`; a missing side is left out), `outcome`, `exit`, and `command` or `error`.
+    `--format table` prints the text.
+  - Ruled out: a guard "unchanged or still missing" for `--overwrite` (Firestore cannot combine existence with
+    an update time); printing the command without `--project`/`--database` (it could write to another database).
 - **`+=` / `-=` are array-union / array-remove, not increment.** This is the approved syntax. `--help` and the
   README warn that they turn a non-array field into an array.
 - **Overlapping field ops in one update** (`a` with `a.b`, a field twice) are a usage error (exit 2).
