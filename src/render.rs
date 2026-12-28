@@ -396,7 +396,6 @@ fn change_json(c: &Change, typing: Typing) -> Json {
     )
 }
 
-/// The exit code of the real write.
 fn predicted_exit(e: &GatewayError) -> u8 {
     exit_code_value(&AppError::Gateway(e.clone()))
 }

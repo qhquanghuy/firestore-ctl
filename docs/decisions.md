@@ -154,11 +154,12 @@ Terms: see `glossary.md`.
       resume, at the cost of a second rule.
     - Printing a cursor token for resuming. It would be a new output record that scripts must keep.
 - **Output format.**
-  - jsonl is the default, on a terminal and in a pipe: one compact JSON value per line (a document, a
-    collection id, an index, a count, a write result). Humans and agents see the same text; it greps, feeds
-    `jq`, and can stream (#6).
+  - jsonl is the default, on a terminal and in a pipe, with the two exceptions below: one compact JSON value
+    per line (a document, a collection id, an index, a count, a write result). Humans and agents see the same
+    text; it greps, feeds `jq`, and can stream (#6).
   - `get` prints one JSON document: indented on a terminal, compact in a pipe, so `get | set --data -`
     needs no change.
+  - The other exception is a `--dry-run` preview, which prints its text diff (#10, see "Write safety").
   - An empty result prints nothing in jsonl (zero records, zero lines); `--format json` prints `[]`.
   - `--format table|json|jsonl` picks another. `--pretty` and `--compact` shape JSON only; jsonl is always
     compact.

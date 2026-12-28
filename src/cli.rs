@@ -107,8 +107,9 @@ Completion:
 
 Output:
   jsonl by default: one compact JSON value per line, on a terminal and in a pipe.
-  `get` prints one JSON document instead. JSON is indented on a terminal and
-  compact in a pipe (--pretty, --compact); jsonl is always one line.
+  `get` prints one JSON document instead, and --dry-run a text diff. JSON is
+  indented on a terminal and compact in a pipe (--pretty, --compact); jsonl is
+  always one line.
   --format table|json|jsonl picks another format; --plain drops the type tags.
   `query` stops at 100 documents unless --limit or --all; when it returns exactly 100 by
   default, a note on stderr says there may be more (stdout stays clean).

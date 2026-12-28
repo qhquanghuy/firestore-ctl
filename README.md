@@ -208,9 +208,9 @@ with `--sum` or `--avg` gets the console link only.
 
 jsonl by default: one compact JSON value per line, on a terminal and in a pipe. `get` prints
 one JSON document instead, indented on a terminal and compact in a pipe (`--pretty`,
-`--compact`); jsonl is always one line. `--format table|json|jsonl` picks another format;
-`--plain` drops the type tags. Writes print `{"_path", "_updateTime"}`; deletes print
-`{"_path", "deleted": true}`.
+`--compact`), and `--dry-run` a text diff; jsonl is always one line. `--format
+table|json|jsonl` picks another format; `--plain` drops the type tags. Writes print
+`{"_path", "_updateTime"}`; deletes print `{"_path", "deleted": true}`.
 
 Scripts that read the old single array add `--format json`: `firectl query users --format json`,
 or `firectl query users | jq -s .`. An empty result prints nothing in jsonl (zero records, zero

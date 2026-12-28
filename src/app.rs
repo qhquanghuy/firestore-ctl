@@ -190,9 +190,9 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
     }
 }
 
-/// The error the real write would fail with.
+// The real write's error, so a preview shows its message and exits with its code.
 #[must_use]
-pub fn refused(path: &DocPath, r: Refusal) -> GatewayError {
+pub(crate) fn refused(path: &DocPath, r: Refusal) -> GatewayError {
     match r {
         Refusal::Missing => GatewayError::NotFound(path.clone()),
         Refusal::Exists => GatewayError::AlreadyExists(path.clone()),
@@ -200,8 +200,7 @@ pub fn refused(path: &DocPath, r: Refusal) -> GatewayError {
     }
 }
 
-/// What `w` would do to `current`.
-pub fn preview(
+pub(crate) fn preview(
     target: DbTarget,
     w: &Write,
     current: Option<Document>,
