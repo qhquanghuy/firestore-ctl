@@ -1,8 +1,8 @@
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CallDeadline, CollectionId, Cursor, DatabaseId, DocPath, Document,
-    IndexSpec, Query, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, CollectionId, CollectionPath, Cursor, DatabaseId,
+    DocPath, Document, IndexSpec, Limit, Query, UpdateTime, Value, Write,
 };
 use crate::policy::WriteAccess;
 
@@ -93,6 +93,14 @@ pub trait Firestore {
         &self,
         parent: Option<&DocPath>,
     ) -> Result<Vec<CollectionId>, GatewayError>;
+
+    /// One page of at most `limit` documents of `c`, in name order, with those that exist only as
+    /// parents of subcollections: a sample, not the whole collection.
+    async fn list_document_paths(
+        &self,
+        c: &CollectionPath,
+        limit: Limit,
+    ) -> Result<Vec<DocPath>, GatewayError>;
 
     async fn list_indexes(&self, c: &CollectionId) -> Result<Vec<IndexInfo>, GatewayError>;
 

@@ -20,8 +20,8 @@ use gcloud_sdk::tonic::{Request, Status, Streaming};
 use gcloud_sdk::{GoogleApi, GoogleAuthMiddleware};
 
 use crate::domain::{
-    AggregateQuery, CallDeadline, CollectionId, Cursor, DatabaseId, DbTarget, DocPath, Document,
-    Query, Write,
+    AggregateQuery, CallDeadline, CollectionId, CollectionPath, Cursor, DatabaseId, DbTarget,
+    DocPath, Document, Limit, Query, Write,
 };
 use crate::policy::WriteAccess;
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -232,6 +232,29 @@ impl Firestore for GrpcFirestore {
                     .map_err(|e| GatewayError::Other(format!("collection `{id}`: {e}")))
             })
             .collect()
+    }
+
+    async fn list_document_paths(
+        &self,
+        c: &CollectionPath,
+        limit: Limit,
+    ) -> Result<Vec<DocPath>, GatewayError> {
+        let parent = to_proto::parent_name(c.parent(), &self.target);
+        let request = proto::ListDocumentsRequest {
+            parent: parent.clone(),
+            collection_id: c.id().as_str().to_owned(),
+            page_size: i32::try_from(limit.get()).unwrap_or(i32::MAX),
+            show_missing: true,
+            // Names only.
+            mask: Some(proto::DocumentMask::default()),
+            ..Default::default()
+        };
+        self.data
+            .get()
+            .list_documents(connect::routed(request, "parent", &parent))
+            .await
+            .map_err(|s| self.read_error(&s))
+            .and_then(|response| from_proto::doc_paths(response.into_inner(), &self.target))
     }
 
     async fn list_indexes(&self, c: &CollectionId) -> Result<Vec<IndexInfo>, GatewayError> {
