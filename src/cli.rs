@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Request};
 use crate::codec::typed_json::{self, Envelope, Input};
-use crate::complete::{FieldKind, collection_completer, field_completer};
+use crate::complete::{FieldKind, collection_completer, database_completer, field_completer};
 use crate::domain::{
     AggregateQuery, Aggregation, AnyPath, CallDeadline, CollectionId, DatabaseId, DbTarget,
     DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
@@ -154,7 +154,7 @@ pub struct ConnArgs {
     pub project: Option<ProjectId>,
     /// Firestore database id. Default: the `FIRECTL_DATABASE` environment variable, else
     /// `(default)`.
-    #[arg(long, global = true, value_name = "DATABASE")]
+    #[arg(long, global = true, value_name = "DATABASE", add = database_completer())]
     pub database: Option<DatabaseId>,
     /// Deadline for each Firestore call (each page of `query --all`), e.g. 30s or 5m.
     /// Default: the `FIRECTL_TIMEOUT` environment variable, else 60s.

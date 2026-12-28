@@ -25,8 +25,8 @@ use serde_json::json;
 
 use crate::cli::{Cli, CompletionShell, ConnArgs};
 use crate::domain::{
-    AnyPath, CallDeadline, CollectionId, DbTarget, Document, FieldPath, Fields, Limit, Op, Query,
-    Scope, Value,
+    AnyPath, CallDeadline, CollectionId, DbTarget, Document, FieldPath, Fields, Limit, Op,
+    ProjectId, Query, Scope, Value,
 };
 use crate::grpc;
 use crate::parse::{split_around, unquoted};
@@ -62,6 +62,21 @@ pub fn collection_completer() -> ArgValueCompleter {
                 current,
                 SystemTime::now(),
                 fetch_collections,
+            ))
+        })
+    })
+}
+
+#[must_use]
+pub fn database_completer() -> ArgValueCompleter {
+    ArgValueCompleter::new(|current: &OsStr| {
+        silently(|| {
+            let current = current.to_str()?;
+            Some(database_candidates(
+                &Invocation::from_process(),
+                current,
+                SystemTime::now(),
+                fetch_databases,
             ))
         })
     })
@@ -174,6 +189,15 @@ impl Invocation {
         let (base, target) = self.cache_base.as_ref().zip(self.target.as_ref())?;
         Some(Cache::new(base, target, self.emulator.as_deref()))
     }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called once database_candidates is real")
+    )]
+    fn project_cache(&self) -> Option<Cache> {
+        let (base, target) = self.cache_base.as_ref().zip(self.target.as_ref())?;
+        Some(Cache::for_project(base, &target.project))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -276,10 +300,38 @@ fn collection_candidates(
     now: SystemTime,
     fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
 ) -> Vec<CompletionCandidate> {
+    listed_candidates(
+        inv,
+        inv.cache().as_ref(),
+        "collections",
+        current,
+        now,
+        fetch,
+    )
+}
+
+fn database_candidates(
+    _inv: &Invocation,
+    _current: &str,
+    _now: SystemTime,
+    _fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
+) -> Vec<CompletionCandidate> {
+    Vec::new()
+}
+
+/// The ids of one cached list that start with what was typed.
+fn listed_candidates(
+    inv: &Invocation,
+    cache: Option<&Cache>,
+    name: &str,
+    current: &str,
+    now: SystemTime,
+    fetch: impl FnOnce(&DbTarget) -> Option<Vec<String>>,
+) -> Vec<CompletionCandidate> {
     let (false, Some(target)) = (inv.detached, &inv.target) else {
         return Vec::new();
     };
-    cached(inv.cache().as_ref(), "collections", now, || fetch(target))
+    cached(cache, name, now, || fetch(target))
         .into_iter()
         .filter(|id| id.starts_with(current))
         .map(CompletionCandidate::new)
@@ -405,6 +457,16 @@ fn fetch_collections(target: &DbTarget) -> Option<Vec<String>> {
     })
 }
 
+fn fetch_databases(target: &DbTarget) -> Option<Vec<String>> {
+    within_deadline(async {
+        let fs = grpc::connect_to_project(target, CallDeadline::default())
+            .await
+            .ok()?;
+        let ids = fs.list_databases().await.ok()?;
+        Some(ids.iter().map(ToString::to_string).collect())
+    })
+}
+
 fn fetch_fields(target: &DbTarget, scope: &Scope) -> Option<Vec<String>> {
     let query = Query {
         scope: scope.clone(),
@@ -464,17 +526,22 @@ struct Cache {
 }
 
 impl Cache {
+    fn for_project(base: &Path, project: &ProjectId) -> Self {
+        Self {
+            dir: base.join("firectl").join(project.as_str()),
+            ttl: CACHE_TTL,
+            failure_ttl: FAILURE_TTL,
+        }
+    }
+
     fn new(base: &Path, target: &DbTarget, emulator: Option<&str>) -> Self {
-        let database = base
-            .join("firectl")
-            .join(target.project.as_str())
-            .join(target.database.as_str());
+        let project = Self::for_project(base, &target.project);
+        let database = project.dir.join(target.database.as_str());
         Self {
             dir: emulator.map_or(database.clone(), |host| {
                 database.join(format!("emulator-{}", escape_name(host)))
             }),
-            ttl: CACHE_TTL,
-            failure_ttl: FAILURE_TTL,
+            ..project
         }
     }
 
@@ -543,6 +610,14 @@ fn escape_name(text: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "called once database_candidates is real")
+)]
+fn databases_cache_name(_emulator: Option<&str>) -> String {
+    String::new()
 }
 
 fn fields_cache_name(scope: &Scope) -> String {
@@ -1319,5 +1394,76 @@ mod tests {
             in_dir(Some("localhost:8080")).read(&name, at(200)),
             Some(found(&["only_in_emulator"]))
         );
+    }
+
+    #[test]
+    fn database_candidates_come_from_the_project_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let invocation = |line: &str, database: Option<&'static str>| {
+            let env = |name: &str| match name {
+                "XDG_CACHE_HOME" => Some(dir.path().display().to_string()),
+                "FIRECTL_DATABASE" => database.map(str::to_owned),
+                _ => None,
+            };
+            Invocation::new(&words(line), &env)
+        };
+        let inv = invocation("firectl --project p query users", None);
+        let all = ["(default)", "jobs-db", "logs"];
+        inv.project_cache()
+            .unwrap()
+            .write(&databases_cache_name(None), at(100), &found(&all));
+        // Everything is in the cache: a lookup (which could reach a real service) is a bug.
+        let lookups = Cell::new(0);
+        let offered = |inv: &Invocation, typed| {
+            values(&database_candidates(inv, typed, at(200), |_| {
+                lookups.set(lookups.get() + 1);
+                None
+            }))
+        };
+        assert_eq!(offered(&inv, ""), all);
+        assert_eq!(offered(&inv, "jo"), ["jobs-db"]);
+        for other in [
+            invocation("firectl --project p --database logs query users", None),
+            invocation("firectl --project p query users", Some("logs")),
+        ] {
+            assert_eq!(offered(&other, ""), all);
+        }
+        let detached = Invocation {
+            detached: true,
+            ..invocation("firectl --project p query users", None)
+        };
+        assert_eq!(offered(&detached, ""), none());
+        assert_eq!(
+            offered(&invocation("firectl query users", None), ""),
+            none()
+        );
+        assert_eq!(lookups.get(), 0);
+    }
+
+    #[test]
+    fn database_lookups_are_cached_per_project() {
+        let project = "p".parse().unwrap();
+        let file = |emulator| {
+            Cache::for_project(Path::new("/c"), &project).file(&databases_cache_name(emulator))
+        };
+        assert_eq!(file(None), Path::new("/c/firectl/p/databases.json"));
+        assert_eq!(
+            file(Some("localhost:8080")),
+            Path::new("/c/firectl/p/databases-emulator-localhost%3A8080.json")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let env = |name: &str| (name == "XDG_CACHE_HOME").then(|| dir.path().display().to_string());
+        let inv = Invocation::new(&words("firectl --project p query users"), &env);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let ask = |now| {
+            values(&database_candidates(&inv, "", at(now), |target| {
+                seen.borrow_mut().push(target.project.to_string());
+                Some(vec!["jobs-db".to_owned()])
+            }))
+        };
+        assert_eq!(ask(5), ["jobs-db"]);
+        assert_eq!(ask(500), ["jobs-db"]);
+        assert_eq!(*seen.borrow(), ["p"]);
     }
 }
