@@ -10,7 +10,8 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Preview};
 use crate::codec::{mark_selected, plain_json, typed_json};
-use crate::domain::{Aggregation, DbTarget, Document, FieldPath, IndexAdvice};
+use crate::domain::{Aggregation, Change, DbTarget, Document, FieldPath, IndexAdvice, Value};
+use crate::exit::exit_code_value;
 use crate::port::{AggregateResult, GatewayError, IndexInfo, Written};
 
 const MISSING_CELL: &str = "—";
@@ -300,15 +301,110 @@ impl Shape {
     }
 }
 
-fn preview_text(_p: &Preview, command: Option<&[String]>, _typing: Typing) -> String {
-    command
-        .map(shell_line)
-        .and(None::<String>)
-        .unwrap_or_default()
+fn preview_text(p: &Preview, command: Option<&[String]>, typing: Typing) -> String {
+    let read = p.read.map_or_else(
+        || "does not exist".to_owned(),
+        |t| format!("last written {t}"),
+    );
+    let body = match &p.outcome {
+        Ok(planned) => {
+            let changes = if planned.changes.is_empty() {
+                vec!["no field changes".to_owned()]
+            } else {
+                planned
+                    .changes
+                    .iter()
+                    .map(|c| change_line(c, typing))
+                    .collect()
+            };
+            let verdict = match command {
+                Some(words) => vec![
+                    "would succeed (exit 0). To apply exactly this:".to_owned(),
+                    format!("  {}", shell_line(words)),
+                ],
+                None => vec!["would succeed (exit 0)".to_owned()],
+            };
+            [changes, verdict].concat()
+        }
+        Err(e) => vec![format!("would fail (exit {}): {e}", predicted_exit(e))],
+    };
+    iter::once(format!("{} ({read})", p.path))
+        .chain(body)
+        .map(|text| line(&escape_controls(&text)))
+        .collect()
 }
 
-fn preview_json(_p: &Preview, _command: Option<&[String]>, _typing: Typing) -> Json {
-    Json::Null
+fn change_line(c: &Change, typing: Typing) -> String {
+    let sign = match (&c.before, &c.after) {
+        (Some(_), Some(_)) => '~',
+        (None, Some(_)) => '+',
+        (Some(_) | None, None) => '-',
+    };
+    let values = c
+        .before
+        .iter()
+        .chain(&c.after)
+        .map(|v| json_text(&value_json(v, typing), Layout::Compact))
+        .join(" → ");
+    format!("{sign} {}: {values}", c.field)
+}
+
+fn preview_json(p: &Preview, command: Option<&[String]>, typing: Typing) -> Json {
+    let (changes, outcome, exit, last) = match &p.outcome {
+        Ok(planned) => (
+            planned
+                .changes
+                .iter()
+                .map(|c| change_json(c, typing))
+                .collect(),
+            "would succeed",
+            0,
+            command.map(|words| ("command", shell_line(words))),
+        ),
+        Err(e) => (
+            Vec::new(),
+            "would fail",
+            predicted_exit(e),
+            Some(("error", e.to_string())),
+        ),
+    };
+    let read = p.read.map_or(Json::Null, |t| Json::String(t.to_string()));
+    object(
+        [
+            ("_path", Json::String(p.path.to_string())),
+            ("_updateTime", read),
+            ("changes", Json::Array(changes)),
+            ("outcome", Json::from(outcome)),
+            ("exit", Json::from(exit)),
+        ]
+        .into_iter()
+        .chain(last.map(|(key, text)| (key, Json::String(text))))
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect(),
+    )
+}
+
+fn change_json(c: &Change, typing: Typing) -> Json {
+    let sides = [("before", &c.before), ("after", &c.after)]
+        .into_iter()
+        .filter_map(|(key, v)| v.as_ref().map(|v| (key.to_owned(), value_json(v, typing))));
+    object(
+        iter::once(("field".to_owned(), Json::String(c.field.to_string())))
+            .chain(sides)
+            .collect(),
+    )
+}
+
+/// The exit code of the real write.
+fn predicted_exit(e: &GatewayError) -> u8 {
+    exit_code_value(&AppError::Gateway(e.clone()))
+}
+
+fn value_json(v: &Value, typing: Typing) -> Json {
+    match typing {
+        Typing::Typed => typed_json::value_to_json(v),
+        Typing::Plain => plain_json::value_to_json(v),
+    }
 }
 
 fn shell_line(words: &[String]) -> String {
@@ -384,11 +480,7 @@ fn aggregate_entries(r: &AggregateResult, typing: Typing) -> Vec<(String, Json)>
                 Aggregation::Sum(f) => format!("sum_{}", f.segments().join(".")),
                 Aggregation::Avg(f) => format!("avg_{}", f.segments().join(".")),
             };
-            let value = match typing {
-                Typing::Typed => typed_json::value_to_json(value),
-                Typing::Plain => plain_json::value_to_json(value),
-            };
-            (key, value)
+            (key, value_json(value, typing))
         })
         .collect()
 }
