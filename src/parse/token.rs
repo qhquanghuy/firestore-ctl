@@ -30,10 +30,49 @@ pub fn parse_token(s: &str) -> Result<Value, ParseError> {
     }
 }
 
-/// The inverse of [`parse_token`].
+/// The inverse of [`parse_token`]: `None` for a value no `--set` token writes.
 #[must_use]
-pub fn print_token(_v: &Value) -> Option<String> {
-    None
+pub fn print_token(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => Some("null".to_owned()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Int(i) => Some(i.to_string()),
+        Value::Double(d) => d.is_finite().then(|| format!("{d:e}")),
+        Value::String(s) => Some(print_string(s)),
+        Value::Timestamp(t) => Some(format!("ts:{t}")),
+        // The value of a field op is trimmed.
+        Value::Ref(p) => Some(p.to_string())
+            .filter(|p| !p.ends_with(char::is_whitespace))
+            .map(|p| format!("ref:{p}")),
+        Value::Array(items) => print_list(items),
+        Value::Bytes(_) | Value::ForeignRef(_) | Value::Geo(_) | Value::Map(_) => None,
+    }
+}
+
+pub(super) fn print_list(items: &[Value]) -> Option<String> {
+    items
+        .iter()
+        .map(print_element)
+        .collect::<Option<Vec<_>>>()
+        .map(|elements| format!("[{}]", elements.join(", ")))
+}
+
+// A list splits on every unquoted `,` and refuses a stray `"`, and a reference cannot be quoted.
+fn print_element(v: &Value) -> Option<String> {
+    let splits = |token: &str| matches!(v, Value::Ref(_)) && token.contains([',', '"']);
+    print_token(v).filter(|token| !matches!(v, Value::Array(_)) && !splits(token))
+}
+
+fn print_string(s: &str) -> String {
+    let bare = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./@-".contains(c))
+        && matches!(parse_token(s), Ok(Value::String(_)));
+    if bare {
+        s.to_owned()
+    } else {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
 }
 
 fn quoted(token: &str, body: &str) -> Result<String, ParseError> {

@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use super::token::{print_list, print_token};
 use super::{ParseError, parse_field, parse_token, split_around, unquoted};
 use crate::domain::{FieldOp, FieldPath, Value};
 
@@ -46,10 +47,27 @@ impl FromStr for FieldOp {
     }
 }
 
-/// The inverse of [`FieldOp::from_str`].
+/// The inverse of [`FieldOp::from_str`]: `None` when a value does not print.
 #[must_use]
-pub fn print_field_op(_op: &FieldOp) -> Option<String> {
-    None
+pub fn print_field_op(op: &FieldOp) -> Option<String> {
+    match op {
+        FieldOp::Set(field, v) => print_token(v).map(|value| format!("{field}={value}")),
+        FieldOp::ArrayUnion(field, items) => {
+            print_elements(items).map(|value| format!("{field}+={value}"))
+        }
+        FieldOp::ArrayRemove(field, items) => {
+            print_elements(items).map(|value| format!("{field}-={value}"))
+        }
+    }
+}
+
+fn print_elements(items: &[Value]) -> Option<String> {
+    match items {
+        // A lone array would read back as its elements.
+        [] | [Value::Array(_)] => None,
+        [one] => print_token(one),
+        many => print_list(many),
+    }
 }
 
 #[derive(Clone, Copy)]
