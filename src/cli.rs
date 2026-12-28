@@ -85,6 +85,15 @@ Concurrency:
   uses that time as the guard by itself: get, edit, set fails with exit 5 if the
   document changed meanwhile. --force skips this and writes anyway.
 
+Previewing writes (--dry-run on set, update, delete):
+  Reads the document once and writes nothing; works where writes are disabled.
+  Prints each changed field (~ changed, + added, - removed), whether the write
+  would succeed, and a command that applies exactly this change: it is guarded
+  by the document's _updateTime, so it fails with exit 5 if the document changed
+  (a document that does not exist yet gets a create, which fails with exit 4).
+  A preview that predicts a failure exits with that code (3, 4 or 5).
+  --format json prints one object for scripts.
+
 Environment:
   FIRECTL_PROJECT    default for --project
   FIRECTL_DATABASE   default for --database (otherwise "(default)")
@@ -122,7 +131,8 @@ Exit codes:
 /// Query Firestore from the command line.
 ///
 /// Reads work everywhere; writes (`set`, `update`, `delete`) work only on databases
-/// the operator has enabled for writing, and fail with exit code 6 otherwise.
+/// the operator has enabled for writing, and fail with exit code 6 otherwise. `--dry-run`
+/// previews a write anywhere.
 #[derive(Debug, Parser)]
 #[command(name = "firectl", version, after_long_help = LONG_HELP)]
 pub struct Cli {
@@ -209,7 +219,7 @@ enum FormatArg {
 #[derive(Debug, Clone, Args)]
 #[command(next_help_heading = "Global options")]
 pub struct OutArgs {
-    /// Output format. Default: jsonl; `get` prints json.
+    /// Output format. Default: jsonl; `get` prints json, `--dry-run` a text diff.
     #[arg(long, global = true, value_enum)]
     format: Option<FormatArg>,
     /// Indent JSON output (`get`, `--format json`; default on a terminal).
@@ -346,6 +356,7 @@ impl Selection {
 
 #[derive(Debug, Clone, Args)]
 pub struct DryRunArg {
+    /// Preview: read the document, print the changes and a command that applies exactly them; writes nothing.
     #[arg(long)]
     dry_run: bool,
 }

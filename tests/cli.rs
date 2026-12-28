@@ -160,15 +160,11 @@ fn help_documents_dry_run() {
             .and(contains("FIRECTL_WRITABLE").not()),
     );
     for sub in ["set", "update", "delete"] {
-        firectl()
-            .args([sub, "--help"])
-            .assert()
-            .success()
-            .stdout(
-                contains("--dry-run")
-                    .and(contains("writes nothing"))
-                    .and(contains("FIRECTL_WRITABLE").not()),
-            );
+        firectl().args([sub, "--help"]).assert().success().stdout(
+            contains("--dry-run")
+                .and(contains("writes nothing"))
+                .and(contains("FIRECTL_WRITABLE").not()),
+        );
     }
     // The shared --format line names --dry-run, so `get` is checked for the flag itself.
     firectl()
