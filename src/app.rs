@@ -5,7 +5,8 @@ use thiserror::Error;
 
 use crate::domain::{
     AggregateQuery, Aggregation, Change, CollectionId, Cursor, DbTarget, DocPath, Document,
-    FieldPath, IndexAdvice, Limit, Query, Refusal, UpdateTime, Write, project, required_index,
+    FieldPath, Fields, IndexAdvice, Limit, Plan, Query, Refusal, UpdateTime, Write, diff, project,
+    required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -203,13 +204,26 @@ pub fn refused(path: &DocPath, r: Refusal) -> GatewayError {
 pub fn preview(
     target: DbTarget,
     w: &Write,
-    _current: Option<Document>,
+    current: Option<Document>,
 ) -> Result<Preview, AppError> {
+    let outcome = match w.plan(current.as_ref()) {
+        Ok(Plan { after, guarded }) => {
+            let none = Fields::new();
+            let before = current.as_ref().map_or(&none, |d| &d.data);
+            let changes = diff(before, after.as_ref().unwrap_or(&none)).map_err(|e| {
+                AppError::Gateway(GatewayError::Other(format!(
+                    "cannot preview this write: {e}"
+                )))
+            })?;
+            Ok(Planned { changes, guarded })
+        }
+        Err(refusal) => Err(refused(w.path(), refusal)),
+    };
     Ok(Preview {
         target,
         path: w.path().clone(),
-        read: None,
-        outcome: Err(GatewayError::Other(String::new())),
+        read: current.map(|d| d.update_time),
+        outcome,
     })
 }
 
