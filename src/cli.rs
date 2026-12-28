@@ -350,6 +350,16 @@ pub struct DryRunArg {
     dry_run: bool,
 }
 
+impl DryRunArg {
+    fn request(&self, w: Write) -> Request {
+        if self.dry_run {
+            Request::Preview(w)
+        } else {
+            Request::Write(w)
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     /// Print one document.
@@ -483,10 +493,13 @@ pub enum Cmd {
 }
 
 impl Cmd {
+    /// A preview is not a write: it only reads.
     #[must_use]
     pub fn is_write(&self) -> bool {
         match self {
-            Self::Set { .. } | Self::Update { .. } | Self::Delete { .. } => true,
+            Self::Set { preview, .. }
+            | Self::Update { preview, .. }
+            | Self::Delete { preview, .. } => !preview.dry_run,
             Self::Get { .. }
             | Self::Query { .. }
             | Self::Count { .. }
@@ -501,13 +514,20 @@ impl Cmd {
     pub(crate) fn default_format(&self) -> Format {
         match self {
             Self::Get { .. } => Format::Json,
+            Self::Set { preview, .. }
+            | Self::Update { preview, .. }
+            | Self::Delete { preview, .. } => {
+                // The table format of a preview is its text diff.
+                if preview.dry_run {
+                    Format::Table
+                } else {
+                    Format::Jsonl
+                }
+            }
             Self::Query { .. }
             | Self::Count { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
-            | Self::Set { .. }
-            | Self::Update { .. }
-            | Self::Delete { .. }
             | Self::Completions { .. } => Format::Jsonl,
         }
     }
@@ -745,7 +765,7 @@ impl Cli {
                 merge,
                 if_unchanged_since,
                 force,
-                preview: _,
+                preview,
             } => {
                 let SetData { fields, read_at } =
                     read_data(data, stdin).and_then(|text| decode_data(&text, &path, merge))?;
@@ -756,7 +776,7 @@ impl Cli {
                     (_, true) => SetMode::Merge(guard),
                     _ => SetMode::Create,
                 };
-                Ok(Request::Write(Write::Set(SetDoc {
+                Ok(preview.request(Write::Set(SetDoc {
                     path,
                     data: fields,
                     mode,
@@ -766,7 +786,7 @@ impl Cli {
                 path,
                 set,
                 if_unchanged_since,
-                preview: _,
+                preview,
             } => NonEmptyVec::try_from(set)
                 .map_err(|e| AppError::Input(e.to_string()))
                 .and_then(|ops| {
@@ -774,7 +794,7 @@ impl Cli {
                     Ok(ops)
                 })
                 .map(|ops| {
-                    Request::Write(Write::Update(UpdateDoc {
+                    preview.request(Write::Update(UpdateDoc {
                         path,
                         ops,
                         guard: guard(if_unchanged_since),
@@ -783,8 +803,8 @@ impl Cli {
             Cmd::Delete {
                 path,
                 if_unchanged_since,
-                preview: _,
-            } => Ok(Request::Write(Write::Delete(DeleteDoc {
+                preview,
+            } => Ok(preview.request(Write::Delete(DeleteDoc {
                 path,
                 guard: guard(if_unchanged_since),
             }))),
