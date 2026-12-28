@@ -344,6 +344,12 @@ impl Selection {
     }
 }
 
+#[derive(Debug, Clone, Args)]
+pub struct DryRunArg {
+    #[arg(long)]
+    dry_run: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     /// Print one document.
@@ -430,6 +436,8 @@ pub enum Cmd {
         /// merge even if the document changed since it was read.
         #[arg(long, requires = "mode", conflicts_with = "if_unchanged_since")]
         force: bool,
+        #[command(flatten)]
+        preview: DryRunArg,
     },
     /// Change fields of an existing document: --set field=value, field+=v, field-=v.
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -452,6 +460,8 @@ pub enum Cmd {
         /// Only write if the document's _updateTime is exactly this.
         #[arg(long, value_name = "UPDATE_TIME")]
         if_unchanged_since: Option<UpdateTime>,
+        #[command(flatten)]
+        preview: DryRunArg,
     },
     /// Delete a document (fails with exit 3 if it does not exist).
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -461,6 +471,8 @@ pub enum Cmd {
         /// Only delete if the document's _updateTime is exactly this.
         #[arg(long, value_name = "UPDATE_TIME")]
         if_unchanged_since: Option<UpdateTime>,
+        #[command(flatten)]
+        preview: DryRunArg,
     },
     /// Print the line that enables shell completion (add it to your shell's rc file).
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -733,6 +745,7 @@ impl Cli {
                 merge,
                 if_unchanged_since,
                 force,
+                preview: _,
             } => {
                 let SetData { fields, read_at } =
                     read_data(data, stdin).and_then(|text| decode_data(&text, &path, merge))?;
@@ -753,6 +766,7 @@ impl Cli {
                 path,
                 set,
                 if_unchanged_since,
+                preview: _,
             } => NonEmptyVec::try_from(set)
                 .map_err(|e| AppError::Input(e.to_string()))
                 .and_then(|ops| {
@@ -769,6 +783,7 @@ impl Cli {
             Cmd::Delete {
                 path,
                 if_unchanged_since,
+                preview: _,
             } => Ok(Request::Write(Write::Delete(DeleteDoc {
                 path,
                 guard: guard(if_unchanged_since),
@@ -1393,6 +1408,33 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn a_dry_run_is_a_read_that_prints_text() {
+        for line in [
+            &["update", "u/1", "--set", "a=1"][..],
+            &["set", "u/1", "--data", "{}", "--merge"],
+            &["delete", "u/1"],
+        ] {
+            let dry: Vec<&str> = line.iter().copied().chain(["--dry-run"]).collect();
+            let (preview, real) = (parsed(&dry).cmd, parsed(line).cmd);
+            assert_eq!(
+                (preview.is_write(), preview.default_format()),
+                (false, Format::Table),
+                "{dry:?}"
+            );
+            assert_eq!(
+                (real.is_write(), real.default_format()),
+                (true, Format::Jsonl),
+                "{line:?}"
+            );
+            let written = request(line).unwrap();
+            let Request::Write(w) = written else {
+                panic!("{line:?} is not a write")
+            };
+            assert_eq!(request(&dry).unwrap(), Request::Preview(w), "{dry:?}");
+        }
     }
 
     #[test]
