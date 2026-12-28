@@ -1217,6 +1217,63 @@ fn the_guarded_command_applies_exactly_the_previewed_change() {
 
 #[test]
 #[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn dry_run_diff_follows_firestore_microsecond_timestamps() {
+    let emu = Emulator::project("dry-run-micros");
+    let seed = r#"{"t": {"$ts": "2026-01-01T00:00:00.123456Z"},
+                   "l": [{"$ts": "2026-01-01T00:00:00.123456Z"}]}"#;
+    // Before 1970, where rounding down and toward zero differ.
+    let nested = r#"{"m": {"l": [{"at": {"$ts": "1969-12-31T23:59:59.999999999Z"}}]}}"#;
+    for (i, (verb, flags, changes)) in [
+        (
+            "update",
+            ["--set", "t=ts:2026-01-01T00:00:00.123456789Z"].as_slice(),
+            0,
+        ),
+        (
+            "update",
+            &["--set", "l+=ts:2026-01-01T00:00:00.123456789Z"],
+            0,
+        ),
+        (
+            "update",
+            &[
+                "--set",
+                "l+=[ts:2026-01-02T00:00:00.000000001Z, ts:2026-01-02T00:00:00.000000002Z]",
+            ],
+            1,
+        ),
+        (
+            "update",
+            &["--set", "l-=ts:2026-01-01T00:00:00.123456789Z"],
+            1,
+        ),
+        ("set", &["--merge", "--data", nested], 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("c/d{i}");
+        emu.ok(&["set", &path, "--data", seed]);
+        let write: Vec<&str> = [verb, &path]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .collect();
+        let before = data_of(&emu, &path).expect("seeded");
+        let (code, preview) = preview_of(&emu, &write);
+        assert_eq!(code, 0, "{preview}");
+        let listed = preview["changes"].as_array().expect("changes").len();
+        emu.ok(&write);
+        assert_eq!(
+            data_of(&emu, &path),
+            Some(changed(before, &preview["changes"])),
+            "Firestore keeps microseconds: {preview}"
+        );
+        assert_eq!(listed, changes, "{preview}");
+    }
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
 fn dry_run_needs_no_write_access_and_writes_nothing() {
     let emu = Emulator::project("dry-run-access");
     emu.create("users/u1", &json!({"n": 0}));
