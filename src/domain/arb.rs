@@ -10,8 +10,9 @@ use proptest::sample::select;
 
 use super::diff::{agree, agree_fields};
 use super::{
-    CallDeadline, CollectionId, CollectionPath, DbTarget, DocId, DocPath, DocResourceName,
-    Document, FieldOp, FieldPath, Fields, GeoPoint, Timestamp, UpdateTime, Value,
+    CallDeadline, CollectionId, CollectionPath, DbTarget, DeleteDoc, DocId, DocPath,
+    DocResourceName, Document, FieldOp, FieldPath, Fields, GeoPoint, Guard, NonEmptyVec, SetDoc,
+    SetMode, Timestamp, UpdateDoc, UpdateTime, Value, Write, check_field_ops,
 };
 
 // No persistence: the nix build drops `proptest-regressions/`, so a replay file would only hide
@@ -366,6 +367,49 @@ pub(crate) fn document() -> impl Strategy<Value = Document> {
         update_time,
         data,
     })
+}
+
+fn guard() -> impl Strategy<Value = Guard> {
+    prop_oneof![
+        Just(Guard::None),
+        update_time().prop_map(Guard::UnchangedSince),
+    ]
+}
+
+pub(crate) fn write() -> impl Strategy<Value = Write> {
+    let mode = prop_oneof![
+        Just(SetMode::Create),
+        guard().prop_map(SetMode::Overwrite),
+        guard().prop_map(SetMode::Merge),
+    ];
+    let ops = vec(field_op(), 1..=4).prop_filter_map("non-overlapping field ops", |ops| {
+        NonEmptyVec::try_from(ops)
+            .ok()
+            .filter(|ops| check_field_ops(ops).is_ok())
+    });
+    prop_oneof![
+        (doc_path(), fields(), mode).prop_map(|(path, data, mode)| Write::Set(SetDoc {
+            path,
+            data,
+            mode
+        })),
+        (doc_path(), ops, guard()).prop_map(|(path, ops, guard)| Write::Update(UpdateDoc {
+            path,
+            ops,
+            guard
+        })),
+        (doc_path(), guard()).prop_map(|(path, guard)| Write::Delete(DeleteDoc { path, guard })),
+    ]
+}
+
+// Set data can hold a NaN, which `==` never equals.
+pub(crate) fn same_write(a: &Write, b: &Write) -> bool {
+    match (a, b) {
+        (Write::Set(a), Write::Set(b)) => {
+            a.path == b.path && a.mode == b.mode && same_fields(&a.data, &b.data)
+        }
+        (Write::Set(_) | Write::Update(_) | Write::Delete(_), _) => a == b,
+    }
 }
 
 // Under a minute, whole minutes, and more seconds than a `u32` holds.
@@ -865,6 +909,59 @@ mod tests {
             &ops,
             "remove of several",
             |op| matches!(op, FieldOp::ArrayRemove(_, xs) if xs.len() > 1),
+        );
+    }
+
+    #[test]
+    fn writes_reach_their_classes() {
+        let writes = sample(&write());
+        let set =
+            |mode: fn(SetMode) -> bool| move |w: &Write| matches!(w, Write::Set(s) if mode(s.mode));
+        reaches(&writes, "create", set(|m| m == SetMode::Create));
+        reaches(
+            &writes,
+            "unguarded overwrite",
+            set(|m| m == SetMode::Overwrite(Guard::None)),
+        );
+        reaches(
+            &writes,
+            "guarded overwrite",
+            set(|m| matches!(m, SetMode::Overwrite(Guard::UnchangedSince(_)))),
+        );
+        reaches(
+            &writes,
+            "unguarded merge",
+            set(|m| m == SetMode::Merge(Guard::None)),
+        );
+        reaches(
+            &writes,
+            "guarded merge",
+            set(|m| matches!(m, SetMode::Merge(Guard::UnchangedSince(_)))),
+        );
+        reaches(
+            &writes,
+            "update of one field",
+            |w| matches!(w, Write::Update(u) if u.ops.iter().count() == 1),
+        );
+        reaches(
+            &writes,
+            "update of several fields",
+            |w| matches!(w, Write::Update(u) if u.ops.iter().count() > 1),
+        );
+        reaches(
+            &writes,
+            "guarded update",
+            |w| matches!(w, Write::Update(u) if u.guard != Guard::None),
+        );
+        reaches(
+            &writes,
+            "unguarded delete",
+            |w| matches!(w, Write::Delete(d) if d.guard == Guard::None),
+        );
+        reaches(
+            &writes,
+            "guarded delete",
+            |w| matches!(w, Write::Delete(d) if d.guard != Guard::None),
         );
     }
 

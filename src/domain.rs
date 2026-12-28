@@ -12,7 +12,7 @@ pub mod query;
 pub mod value;
 pub mod write;
 
-pub use diff::{same, same_fields};
+pub use diff::{Change, diff, same, same_fields};
 pub use document::Document;
 pub use duration::{CallDeadline, DeadlineError};
 pub use field::{FieldPath, FieldPathError};
@@ -29,5 +29,6 @@ pub use value::{
     Value,
 };
 pub use write::{
-    DeleteDoc, FieldOp, Guard, SetDoc, SetMode, UpdateDoc, Write, WriteError, check_field_ops,
+    DeleteDoc, FieldOp, Guard, Plan, Refusal, SetDoc, SetMode, UpdateDoc, Write, WriteError,
+    check_field_ops,
 };
