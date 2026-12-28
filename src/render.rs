@@ -67,8 +67,30 @@ impl RenderOpts {
 
 #[must_use]
 pub fn render(o: &Output, opts: &RenderOpts) -> String {
+    render_with(o, None, opts)
+}
+
+/// [`render`] with the words of the command a preview offers.
+#[must_use]
+pub fn render_with(o: &Output, _command: Option<&[String]>, opts: &RenderOpts) -> String {
     match opts.format {
-        Format::Table => table_text(&grid(o)),
+        Format::Table => match o {
+            Output::Document(d) => table_text(&documents_grid(slice::from_ref(d))),
+            Output::Documents { docs, .. } => table_text(&documents_grid(docs)),
+            Output::Aggregate(r) => table_text(&entries_grid(&aggregate_entries(r, Typing::Plain))),
+            Output::Collections(cs) => table_text(&Grid {
+                header: vec!["collection".to_owned()],
+                rows: cs.iter().map(|c| vec![c.to_string()]).collect(),
+            }),
+            Output::Indexes(is) => table_text(&indexes_grid(is)),
+            Output::Written { path, result } => {
+                table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
+            }
+            Output::Preview(_) => table_text(&Grid {
+                header: Vec::new(),
+                rows: Vec::new(),
+            }),
+        },
         Format::Json => {
             let json = match shape(o, opts.typing) {
                 Shape::One(j) => j,
@@ -358,42 +380,26 @@ struct Grid {
     rows: Vec<Vec<String>>,
 }
 
-fn grid(o: &Output) -> Grid {
-    match o {
-        Output::Document(d) => documents_grid(slice::from_ref(d)),
-        Output::Documents { docs, .. } => documents_grid(docs),
-        Output::Aggregate(r) => entries_grid(&aggregate_entries(r, Typing::Plain)),
-        Output::Collections(cs) => Grid {
-            header: vec!["collection".to_owned()],
-            rows: cs.iter().map(|c| vec![c.to_string()]).collect(),
-        },
-        Output::Indexes(is) => Grid {
-            header: ["collectionGroup", "queryScope", "fields", "state"]
-                .map(str::to_owned)
-                .to_vec(),
-            rows: is
-                .iter()
-                .map(|i| {
-                    vec![
-                        i.spec.collection_group.to_string(),
-                        i.spec.scope.as_str().to_owned(),
-                        i.spec
-                            .fields
-                            .iter()
-                            .map(|f| format!("{} {}", f.field.to_firestore(), f.mode.as_str()))
-                            .join(", "),
-                        i.state.as_str().to_owned(),
-                    ]
-                })
-                .collect(),
-        },
-        Output::Written { path, result } => {
-            entries_grid(&written_entries(&path.to_string(), *result))
-        }
-        Output::Preview(_) => Grid {
-            header: Vec::new(),
-            rows: Vec::new(),
-        },
+fn indexes_grid(is: &[IndexInfo]) -> Grid {
+    Grid {
+        header: ["collectionGroup", "queryScope", "fields", "state"]
+            .map(str::to_owned)
+            .to_vec(),
+        rows: is
+            .iter()
+            .map(|i| {
+                vec![
+                    i.spec.collection_group.to_string(),
+                    i.spec.scope.as_str().to_owned(),
+                    i.spec
+                        .fields
+                        .iter()
+                        .map(|f| format!("{} {}", f.field.to_firestore(), f.mode.as_str()))
+                        .join(", "),
+                    i.state.as_str().to_owned(),
+                ]
+            })
+            .collect(),
     }
 }
 
