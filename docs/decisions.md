@@ -60,6 +60,9 @@ Terms: see `glossary.md`.
     present, remove drops every equal element, and a field that is not an array becomes an array. Here equal
     numbers of different types are equal (`1` and `1.0`, `0.0` and `-0.0`), NaN equals NaN, null equals null.
     For the changes a preview lists, `1` to `1.0` is a change: the stored type changed.
+  - The predicted values are what Firestore stores: every written timestamp, also inside maps and arrays and
+    in array-union and array-remove, is rounded down to the microsecond first. So writing a finer form of the
+    stored time is no change.
   - When the write would succeed, it prints a command that applies exactly that change: the same write guarded by
     the document's `_updateTime`, so it exits 5 if the document changed meanwhile. A document that does not
     exist yet has no update time to guard on, so its command is a plain create of the predicted fields, which
@@ -98,8 +101,9 @@ Terms: see `glossary.md`.
   - `--select` adds `_select` and `set` refuses it except with `--merge`.
 - **References to another database are kept as full resource names** (`$ref: "projects/…"`).
   - Replaced: failing the whole read.
-- **Timestamps:** Firestore stores field values to the microsecond. `_updateTime` is passed back verbatim,
-  nanoseconds included.
+- **Timestamps:** Firestore stores field values to the microsecond, rounding down (as `google.firestore.v1`
+  says for `timestamp_value`; the emulator does the same, also before 1970). `_updateTime` is passed back
+  verbatim, nanoseconds included.
 - **Flag values.**
   - Bare tokens are typed: numbers, `true`/`false`, `null`.
   - Leading zeros and a leading `+` stay strings.

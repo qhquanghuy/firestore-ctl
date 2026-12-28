@@ -1,3 +1,4 @@
+use chrono::SubsecRound as _;
 use itertools::Itertools as _;
 use thiserror::Error;
 
@@ -6,7 +7,7 @@ use super::document::Document;
 use super::field::FieldPath;
 use super::nonempty::NonEmptyVec;
 use super::path::DocPath;
-use super::value::{Fields, UpdateTime, Value};
+use super::value::{Fields, Timestamp, UpdateTime, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldOp {
@@ -136,8 +137,11 @@ impl Write {
             Self::Set(w) => {
                 let (after, mode) = match w.mode {
                     SetMode::Create => return Err(Refusal::Exists),
-                    SetMode::Overwrite(_) => (w.data.clone(), SetMode::Overwrite(since)),
-                    SetMode::Merge(_) => (merged(doc.data.clone(), &w.data), SetMode::Merge(since)),
+                    SetMode::Overwrite(_) => (stored_fields(&w.data), SetMode::Overwrite(since)),
+                    SetMode::Merge(_) => (
+                        merged(doc.data.clone(), &stored_fields(&w.data)),
+                        SetMode::Merge(since),
+                    ),
                 };
                 (Some(after), Self::Set(SetDoc { mode, ..w.clone() }))
             }
@@ -166,7 +170,7 @@ impl Write {
         }
         match self {
             Self::Set(w) => Ok(Plan {
-                after: Some(w.data.clone()),
+                after: Some(stored_fields(&w.data)),
                 guarded: Self::Set(SetDoc {
                     mode: SetMode::Create,
                     ..w.clone()
@@ -232,22 +236,47 @@ fn merged(mut current: Fields, data: &Fields) -> Fields {
 
 fn applied(fields: Fields, op: &FieldOp) -> Fields {
     changed_at(fields, op.path().segments(), |old| match op {
-        FieldOp::Set(_, v) => v.clone(),
+        FieldOp::Set(_, v) => stored(v),
         FieldOp::ArrayUnion(_, add) => {
-            Value::Array(add.iter().fold(items_of(old), |mut items, v| {
-                if !items.iter().any(|item| same_in_array(item, v)) {
-                    items.push(v.clone());
+            Value::Array(add.iter().map(stored).fold(items_of(old), |mut items, v| {
+                if !items.iter().any(|item| same_in_array(item, &v)) {
+                    items.push(v);
                 }
                 items
             }))
         }
-        FieldOp::ArrayRemove(_, gone) => Value::Array(
-            items_of(old)
-                .into_iter()
-                .filter(|item| !gone.iter().any(|v| same_in_array(item, v)))
-                .collect(),
-        ),
+        FieldOp::ArrayRemove(_, gone) => {
+            let gone: Vec<Value> = gone.iter().map(stored).collect();
+            Value::Array(
+                items_of(old)
+                    .into_iter()
+                    .filter(|item| !gone.iter().any(|v| same_in_array(item, v)))
+                    .collect(),
+            )
+        }
     })
+}
+
+// Firestore stores a written timestamp to the microsecond, rounded down.
+fn stored(v: &Value) -> Value {
+    match v {
+        Value::Timestamp(t) => Value::Timestamp(Timestamp::new(t.as_datetime().trunc_subsecs(6))),
+        Value::Array(items) => Value::Array(items.iter().map(stored).collect()),
+        Value::Map(m) => Value::Map(stored_fields(m)),
+        Value::Null
+        | Value::Bool(_)
+        | Value::Int(_)
+        | Value::Double(_)
+        | Value::String(_)
+        | Value::Bytes(_)
+        | Value::Ref(_)
+        | Value::ForeignRef(_)
+        | Value::Geo(_) => v.clone(),
+    }
+}
+
+fn stored_fields(fields: &Fields) -> Fields {
+    fields.iter().map(|(k, v)| (k.clone(), stored(v))).collect()
 }
 
 // Creates the maps on the way and replaces what is not one.
