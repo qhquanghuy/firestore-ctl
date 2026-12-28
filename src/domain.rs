@@ -1,5 +1,6 @@
 #[cfg(test)]
 pub(crate) mod arb;
+pub mod diff;
 pub mod document;
 pub mod duration;
 pub mod field;
@@ -11,6 +12,7 @@ pub mod query;
 pub mod value;
 pub mod write;
 
+pub use diff::{same, same_fields};
 pub use document::Document;
 pub use duration::{CallDeadline, DeadlineError};
 pub use field::{FieldPath, FieldPathError};
