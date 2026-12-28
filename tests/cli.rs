@@ -193,6 +193,15 @@ fn help_documents_the_databases_command() {
 }
 
 #[test]
+fn help_names_path_completion() {
+    firectl()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(contains("collection and document paths").and(contains("FIRECTL_WRITABLE").not()));
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([
