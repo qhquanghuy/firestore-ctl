@@ -84,9 +84,9 @@ pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) ->
                 rows: cs.iter().map(|c| vec![c.to_string()]).collect(),
             }),
             Output::Indexes(is) => table_text(&indexes_grid(is)),
-            Output::Databases(_) => table_text(&Grid {
+            Output::Databases(ds) => table_text(&Grid {
                 header: vec!["database".to_owned()],
-                rows: Vec::new(),
+                rows: ds.iter().map(|d| vec![d.to_string()]).collect(),
             }),
             Output::Written { path, result } => {
                 table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
@@ -479,7 +479,9 @@ fn shape(o: &Output, command: Option<&[String]>, typing: Typing) -> Shape {
             Shape::Many(cs.iter().map(|c| Json::String(c.to_string())).collect())
         }
         Output::Indexes(is) => Shape::Many(is.iter().map(index_json).collect()),
-        Output::Databases(_) => Shape::Many(Vec::new()),
+        Output::Databases(ds) => {
+            Shape::Many(ds.iter().map(|d| Json::String(d.to_string())).collect())
+        }
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }

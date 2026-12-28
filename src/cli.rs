@@ -775,7 +775,7 @@ impl Cli {
             })),
             Cmd::Collections { parent } => Ok(Request::Collections(parent)),
             Cmd::Indexes { collection } => Ok(Request::Indexes(collection)),
-            Cmd::Databases => Err(AppError::Input("databases".to_owned())),
+            Cmd::Databases => Ok(Request::Databases),
             Cmd::Set {
                 path,
                 data,
