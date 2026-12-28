@@ -110,11 +110,15 @@ pub(super) fn update_time(t: &prost_types::Timestamp) -> Result<UpdateTime, Gate
     timestamp(t).map(UpdateTime::new)
 }
 
+/// Names only: [`document`] cannot be used, as a missing parent has no update time.
 pub(super) fn doc_paths(
-    _r: proto::ListDocumentsResponse,
-    _t: &DbTarget,
+    r: proto::ListDocumentsResponse,
+    t: &DbTarget,
 ) -> Result<Vec<DocPath>, GatewayError> {
-    Ok(Vec::new())
+    r.documents
+        .into_iter()
+        .map(|d| doc_path(&d.name, t))
+        .collect()
 }
 
 /// The project part of a name is not compared: Google may name the project by its number.
