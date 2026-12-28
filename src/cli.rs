@@ -2,13 +2,14 @@ use std::convert::Infallible;
 use std::fmt::Display;
 use std::fs;
 use std::io::Read;
+use std::iter;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use itertools::Itertools as _;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Request};
 use crate::codec::typed_json::{self, Envelope, Input};
@@ -18,6 +19,7 @@ use crate::domain::{
     DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
     ProjectId, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Write, check_field_ops,
 };
+use crate::parse::field_op::print_field_op;
 use crate::parse::{parse_field, split_unquoted};
 use crate::render::{Format, Layout, RenderOpts, Typing};
 
@@ -515,8 +517,52 @@ impl Cmd {
 
 /// The inverse of [`Cli::into_request`]: `None` when a field op does not print.
 #[must_use]
-pub fn apply_words(_w: &Write, _t: &DbTarget) -> Option<Vec<String>> {
-    None
+pub fn apply_words(w: &Write, t: &DbTarget) -> Option<Vec<String>> {
+    let path = w.path().to_string();
+    let (verb, args) = match w {
+        Write::Set(s) => {
+            // In an envelope, so a field named like a marker stays a field.
+            let fields: Map<String, Json> = s
+                .data
+                .iter()
+                .map(|(k, v)| (k.clone(), typed_json::value_to_json(v)))
+                .collect();
+            let data = json!({"_path": path, "data": fields}).to_string();
+            let mode = match s.mode {
+                SetMode::Create => None,
+                SetMode::Overwrite(_) => Some("--overwrite".to_owned()),
+                SetMode::Merge(_) => Some("--merge".to_owned()),
+            };
+            let args = ["--data".to_owned(), data].into_iter().chain(mode);
+            ("set", args.collect_vec())
+        }
+        Write::Update(u) => {
+            let ops: Option<Vec<[String; 2]>> = u
+                .ops
+                .iter()
+                .map(|op| print_field_op(op).map(|op| ["--set".to_owned(), op]))
+                .collect();
+            ("update", ops?.concat())
+        }
+        Write::Delete(_) => ("delete", Vec::new()),
+    };
+    let since = w
+        .guard()
+        .map(|time| ["--if-unchanged-since".to_owned(), time.to_string()]);
+    let flags = args.into_iter().chain(since.into_iter().flatten());
+    // A path that starts with `-` would read as a flag. No other word can start with one.
+    let tail = if path.starts_with('-') {
+        flags.chain(["--".to_owned(), path]).collect_vec()
+    } else {
+        iter::once(path).chain(flags).collect_vec()
+    };
+    let head = [
+        "firectl".to_owned(),
+        format!("--project={}", t.project),
+        format!("--database={}", t.database),
+        verb.to_owned(),
+    ];
+    Some(head.into_iter().chain(tail).collect())
 }
 
 #[must_use]
@@ -631,7 +677,7 @@ fn aggregations(
     if let Some(e) = duplicate("sum", &sum).or_else(|| duplicate("avg", &avg)) {
         return Err(e);
     }
-    let all = std::iter::once(Aggregation::Count)
+    let all = iter::once(Aggregation::Count)
         .chain(sum.into_iter().map(Aggregation::Sum))
         .chain(avg.into_iter().map(Aggregation::Avg))
         .collect_vec();
