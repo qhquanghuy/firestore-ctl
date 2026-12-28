@@ -8,7 +8,7 @@ use comfy_table::{ContentArrangement, Table, presets};
 use itertools::Itertools as _;
 use serde_json::{Map, Value as Json, json};
 
-use crate::app::{AppError, Output};
+use crate::app::{AppError, Output, Preview};
 use crate::codec::{mark_selected, plain_json, typed_json};
 use crate::domain::{Aggregation, DbTarget, Document, FieldPath, IndexAdvice};
 use crate::port::{AggregateResult, GatewayError, IndexInfo, Written};
@@ -72,7 +72,7 @@ pub fn render(o: &Output, opts: &RenderOpts) -> String {
 
 /// [`render`] with the words of the command a preview offers.
 #[must_use]
-pub fn render_with(o: &Output, _command: Option<&[String]>, opts: &RenderOpts) -> String {
+pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) -> String {
     match opts.format {
         Format::Table => match o {
             Output::Document(d) => table_text(&documents_grid(slice::from_ref(d))),
@@ -86,19 +86,16 @@ pub fn render_with(o: &Output, _command: Option<&[String]>, opts: &RenderOpts) -
             Output::Written { path, result } => {
                 table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
             }
-            Output::Preview(_) => table_text(&Grid {
-                header: Vec::new(),
-                rows: Vec::new(),
-            }),
+            Output::Preview(p) => preview_text(p, command, opts.typing),
         },
         Format::Json => {
-            let json = match shape(o, opts.typing) {
+            let json = match shape(o, command, opts.typing) {
                 Shape::One(j) => j,
                 Shape::Many(js) => Json::Array(js),
             };
             line(&json_text(&json, opts.layout))
         }
-        Format::Jsonl => shape(o, opts.typing)
+        Format::Jsonl => shape(o, command, opts.typing)
             .records()
             .into_iter()
             .map(|j| line(&json_text(&j, Layout::Compact)))
@@ -303,7 +300,48 @@ impl Shape {
     }
 }
 
-fn shape(o: &Output, typing: Typing) -> Shape {
+fn preview_text(_p: &Preview, command: Option<&[String]>, _typing: Typing) -> String {
+    command
+        .map(shell_line)
+        .and(None::<String>)
+        .unwrap_or_default()
+}
+
+fn preview_json(_p: &Preview, _command: Option<&[String]>, _typing: Typing) -> Json {
+    Json::Null
+}
+
+fn shell_line(words: &[String]) -> String {
+    words.iter().map(|w| shell_word(w)).join(" ")
+}
+
+/// Quoted for bash and zsh: a control character needs `$'...'`, which a POSIX `sh` does not read.
+fn shell_word(w: &str) -> String {
+    let bare = !w.is_empty()
+        && !w.starts_with(['=', '~'])
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:=+,@%-".contains(c));
+    if bare {
+        w.to_owned()
+    } else if w.chars().any(char::is_control) {
+        let body = w.chars().fold(String::new(), |mut out, c| {
+            if c.is_control() {
+                write!(out, "\\u{:04x}", u32::from(c)).ok();
+            } else {
+                if matches!(c, '\\' | '\'') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out
+        });
+        format!("$'{body}'")
+    } else {
+        format!("'{}'", w.replace('\'', r"'\''"))
+    }
+}
+
+fn shape(o: &Output, command: Option<&[String]>, typing: Typing) -> Shape {
     match o {
         Output::Document(d) => Shape::One(document_json(d, typing, None)),
         Output::Documents { docs, select } => Shape::Many(
@@ -319,7 +357,7 @@ fn shape(o: &Output, typing: Typing) -> Shape {
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }
-        Output::Preview(_) => Shape::One(Json::Null),
+        Output::Preview(p) => Shape::One(preview_json(p, command, typing)),
     }
 }
 
@@ -473,9 +511,11 @@ fn table_text(g: &Grid) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Planned;
     use crate::domain::arb;
     use crate::domain::{
-        Aggregation, Document, Fields, Filter, OrderBy, Query, Scope, Value, required_index,
+        Aggregation, Change, DeleteDoc, Document, Fields, Filter, Guard, OrderBy, Query, Scope,
+        Value, Write, required_index,
     };
     use crate::policy::WritePolicy;
     use crate::port::{AggregateResult, GatewayError, IndexInfo, IndexState, Written};
@@ -624,6 +664,235 @@ mod tests {
                  {\"_path\":\"users/b\",\"_updateTime\":\"2026-01-05T10:00:00.123456789Z\",\"data\":{}}]\n"
             );
             prop_assert_eq!(streamed(&[], compact_json(), None), "[]\n");
+        }
+    }
+
+    const READ_AT: &str = "2026-11-20T10:00:00.123456Z";
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    fn change(field: &str, before: Option<Value>, after: Option<Value>) -> Change {
+        Change {
+            field: field.parse().unwrap(),
+            before,
+            after,
+        }
+    }
+
+    fn preview(path: &str, read: Option<&str>, outcome: Result<Planned, GatewayError>) -> Output {
+        Output::Preview(Box::new(Preview {
+            target: target(),
+            path: path.parse().unwrap(),
+            read: read.map(|t| t.parse().unwrap()),
+            outcome,
+        }))
+    }
+
+    // The renderer never reads the guarded write: any one does.
+    fn planned(changes: Vec<Change>) -> Planned {
+        Planned {
+            changes,
+            guarded: Write::Delete(DeleteDoc {
+                path: "users/u1".parse().unwrap(),
+                guard: Guard::None,
+            }),
+        }
+    }
+
+    fn updated() -> Output {
+        let tags = |items: &[&str]| Value::Array(items.iter().map(|s| (*s).into()).collect());
+        preview(
+            "users/u1",
+            Some(READ_AT),
+            Ok(planned(vec![
+                change("plan", Some("free".into()), Some("pro".into())),
+                change("tags", Some(tags(&["a"])), Some(tags(&["a", "beta"]))),
+                change("legacyId", Some("x9".into()), None),
+            ])),
+        )
+    }
+
+    fn update_words() -> Vec<String> {
+        words(&[
+            "firectl",
+            "--project=p",
+            "--database=d",
+            "update",
+            "users/u1",
+            "--set",
+            "plan=pro",
+            "--set",
+            "tags+=beta",
+            "--if-unchanged-since",
+            READ_AT,
+        ])
+    }
+
+    fn created() -> Output {
+        let joined = Value::Timestamp("2026-01-05T10:00:00Z".parse().unwrap());
+        preview(
+            "users/new",
+            None,
+            Ok(planned(vec![
+                change("joined", None, Some(joined)),
+                change("name", None, Some("Ann".into())),
+            ])),
+        )
+    }
+
+    fn unchanged() -> Output {
+        preview("users/u1", Some(READ_AT), Ok(planned(Vec::new())))
+    }
+
+    fn refused() -> Output {
+        let missing = GatewayError::NotFound("users/u1".parse().unwrap());
+        preview("users/u1", None, Err(missing))
+    }
+
+    #[test]
+    fn a_preview_renders_as_a_text_diff_or_one_json_object() {
+        preview_texts();
+        preview_objects();
+        preview_hides_no_control_character();
+        for (word, quoted) in [
+            ("plan=pro", "plan=pro"),
+            ("(default)", "'(default)'"),
+            ("it's", r"'it'\''s'"),
+            ("=x", "'=x'"),
+            ("", "''"),
+            ("\u{1b}", r"$'\u001b'"),
+            ("a'\\\n", r"$'a\'\\\u000a'"),
+        ] {
+            assert_eq!(shell_word(word), quoted, "{word:?}");
+        }
+    }
+
+    fn preview_texts() {
+        assert_eq!(
+            render_with(&updated(), Some(&update_words()), &table()),
+            "users/u1 (last written 2026-11-20T10:00:00.123456Z)\n\
+             ~ plan: \"free\" → \"pro\"\n\
+             ~ tags: [\"a\"] → [\"a\",\"beta\"]\n\
+             - legacyId: \"x9\"\n\
+             would succeed (exit 0). To apply exactly this:\n  \
+             firectl --project=p --database=d update users/u1 --set plan=pro --set tags+=beta \
+             --if-unchanged-since 2026-11-20T10:00:00.123456Z\n"
+        );
+
+        let create = words(&[
+            "firectl",
+            "--project=p",
+            "--database=d",
+            "set",
+            "users/new",
+            "--data",
+            r#"{"_path":"users/new","data":{"name":"Ann"}}"#,
+        ]);
+        for (typing, shown) in [
+            (Typing::Typed, r#"{"$ts":"2026-01-05T10:00:00Z"}"#),
+            (Typing::Plain, r#""2026-01-05T10:00:00Z""#),
+        ] {
+            assert_eq!(
+                render_with(
+                    &created(),
+                    Some(&create),
+                    &opts(Format::Table, Layout::Compact, typing)
+                ),
+                format!(
+                    "users/new (does not exist)\n\
+                     + joined: {shown}\n\
+                     + name: \"Ann\"\n\
+                     would succeed (exit 0). To apply exactly this:\n  \
+                     firectl --project=p --database=d set users/new --data \
+                     '{{\"_path\":\"users/new\",\"data\":{{\"name\":\"Ann\"}}}}'\n"
+                )
+            );
+        }
+
+        assert_eq!(
+            render(&unchanged(), &table()),
+            "users/u1 (last written 2026-11-20T10:00:00.123456Z)\n\
+             no field changes\n\
+             would succeed (exit 0)\n"
+        );
+        assert_eq!(
+            render_with(&refused(), Some(&update_words()), &table()),
+            "users/u1 (does not exist)\n\
+             would fail (exit 3): document not found: users/u1\n"
+        );
+    }
+
+    fn preview_objects() {
+        let line_of = |json: Json| format!("{json}\n");
+        let update = update_words();
+        let object = line_of(json!({
+            "_path": "users/u1",
+            "_updateTime": READ_AT,
+            "changes": [
+                {"field": "plan", "before": "free", "after": "pro"},
+                {"field": "tags", "before": ["a"], "after": ["a", "beta"]},
+                {"field": "legacyId", "before": "x9"},
+            ],
+            "outcome": "would succeed",
+            "exit": 0,
+            "command": update.join(" "),
+        }));
+        for o in [compact_json(), jsonl()] {
+            assert_eq!(render_with(&updated(), Some(&update), &o), object);
+        }
+        assert_eq!(
+            parse(&render(&unchanged(), &compact_json())).get("command"),
+            None
+        );
+        assert_eq!(
+            render_with(&refused(), Some(&update), &compact_json()),
+            line_of(json!({
+                "_path": "users/u1",
+                "_updateTime": null,
+                "changes": [],
+                "outcome": "would fail",
+                "exit": 3,
+                "error": "document not found: users/u1",
+            }))
+        );
+        assert_eq!(
+            parse(&render(&created(), &compact_json())),
+            json!({
+                "_path": "users/new",
+                "_updateTime": null,
+                "changes": [
+                    {"field": "joined", "after": {"$ts": "2026-01-05T10:00:00Z"}},
+                    {"field": "name", "after": "Ann"},
+                ],
+                "outcome": "would succeed",
+                "exit": 0,
+            })
+        );
+    }
+
+    fn preview_hides_no_control_character() {
+        let hostile = "\u{1b}[2J";
+        let stored = preview(
+            "users/u1",
+            Some(READ_AT),
+            Ok(planned(vec![change(
+                &format!("`{hostile}`"),
+                Some(hostile.into()),
+                Some("x".into()),
+            )])),
+        );
+        let command = words(&["firectl", hostile]);
+        for o in [
+            table(),
+            compact_json(),
+            opts(Format::Json, Layout::Pretty, Typing::Plain),
+            jsonl(),
+        ] {
+            let out = render_with(&stored, Some(&command), &o);
+            assert!(out.contains("[2J"), "{out:?}");
+            assert!(out.chars().all(|c| c == '\n' || !c.is_control()), "{out:?}");
         }
     }
 
