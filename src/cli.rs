@@ -513,6 +513,12 @@ impl Cmd {
     }
 }
 
+/// The inverse of [`Cli::into_request`]: `None` when a field op does not print.
+#[must_use]
+pub fn apply_words(_w: &Write, _t: &DbTarget) -> Option<Vec<String>> {
+    None
+}
+
 #[must_use]
 pub fn truncation_note(default_limit_used: bool, output: &Output) -> Option<String> {
     if let Output::Documents { docs, .. } = output
@@ -732,8 +738,10 @@ impl Cli {
 mod tests {
     use std::io::{Cursor, empty};
 
+    use proptest::prelude::*;
+
     use super::*;
-    use crate::domain::{Fields, Value};
+    use crate::domain::{Fields, Value, arb};
 
     fn request(args: &[&str]) -> Result<Request, AppError> {
         request_with_stdin(args, "")
@@ -1232,6 +1240,113 @@ mod tests {
         ] {
             assert_eq!(default(args), Format::Jsonl, "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_guarded_write_prints_as_a_command_that_parses_back() {
+        let at = "2026-11-20T10:00:00.123456Z";
+        let guard = Guard::UnchangedSince(at.parse().unwrap());
+        let target = |project: &str, database: &str| DbTarget {
+            project: project.parse().unwrap(),
+            database: database.parse().unwrap(),
+        };
+        let here = target("p", "d");
+        let words = |w: &Write, t: &DbTarget| apply_words(w, t).unwrap_or_default();
+        let printed = |expected: &[&str]| {
+            ["firectl", "--project=p", "--database=d"]
+                .iter()
+                .chain(expected)
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        let update = Write::Update(UpdateDoc {
+            path: "users/u1".parse().unwrap(),
+            ops: NonEmptyVec::try_from(vec![
+                "plan=pro".parse().unwrap(),
+                "tags+=beta".parse().unwrap(),
+            ])
+            .unwrap(),
+            guard,
+        });
+        assert_eq!(
+            words(&update, &here),
+            printed(&[
+                "update",
+                "users/u1",
+                "--set",
+                "plan=pro",
+                "--set",
+                "tags+=beta",
+                "--if-unchanged-since",
+                at
+            ])
+        );
+
+        let set = |fields: Fields, mode| {
+            Write::Set(SetDoc {
+                path: "users/new".parse().unwrap(),
+                data: fields,
+                mode,
+            })
+        };
+        let named = Fields::from([("name".to_owned(), Value::from("Ann"))]);
+        assert_eq!(
+            words(&set(named, SetMode::Create), &here),
+            printed(&[
+                "set",
+                "users/new",
+                "--data",
+                r#"{"_path":"users/new","data":{"name":"Ann"}}"#
+            ])
+        );
+        let delete = |path: &str, guard| {
+            Write::Delete(DeleteDoc {
+                path: path.parse().unwrap(),
+                guard,
+            })
+        };
+        assert_eq!(
+            words(&delete("users/u1", guard), &here),
+            printed(&["delete", "users/u1", "--if-unchanged-since", at])
+        );
+        let marker = Fields::from([("_updateTime".to_owned(), Value::from(at))]);
+        let overwrite = set(marker, SetMode::Overwrite(Guard::None));
+        let back =
+            Cli::try_parse_from(words(&overwrite, &here)).map(|cli| cli.into_request(empty()));
+        assert!(
+            matches!(&back, Ok(Ok(Request::Write(w))) if *w == overwrite),
+            "{back:?}"
+        );
+        assert_eq!(
+            words(&delete("-c/d", Guard::None), &target("-p", "-d")),
+            [
+                "firectl",
+                "--project=-p",
+                "--database=-d",
+                "delete",
+                "--",
+                "-c/d"
+            ]
+        );
+
+        proptest!(arb::config(), |(w in arb::write(), t in arb::db_target())| {
+            let words = apply_words(&w, &t);
+            prop_assert!(words.is_some(), "not printed: {:?}", w);
+            let words = words.unwrap_or_default();
+            let cli = Cli::try_parse_from(&words);
+            prop_assert!(cli.is_ok(), "{:?}: {:?}", words, cli);
+            if let Ok(cli) = cli {
+                prop_assert_eq!(cli.conn.target(|_| None), Ok(Some(t)));
+                let request = cli.into_request(empty());
+                prop_assert!(
+                    matches!(&request, Ok(Request::Write(back)) if arb::same_write(back, &w)),
+                    "{:?} gave {:?}",
+                    words,
+                    request
+                );
+            }
+        });
     }
 
     #[test]
