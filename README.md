@@ -321,9 +321,16 @@ source <(FIRECTL_COMPLETE=zsh firectl)     # or FIRECTL_COMPLETE=bash; add to ~/
 ```
 
 TAB completes subcommands and flags, database ids for `--database`, and, using the database you are
-addressing (`--project`/`FIRECTL_PROJECT`, `--database`/`FIRECTL_DATABASE`), collection ids and
-field names. Database ids are cached per project; listing them needs permission to list the
-project's databases (`firectl databases` exits 8 without it).
+addressing (`--project`/`FIRECTL_PROJECT`, `--database`/`FIRECTL_DATABASE`), collection and document
+paths, collection ids and field names. Database ids are cached per project; listing them needs
+permission to list the project's databases (`firectl databases` exits 8 without it).
+
+Wherever a path is typed, `users/<TAB>` offers up to 20 document ids of `users` (a sample, documents
+that exist only as parents of subcollections included), and `users/u1/<TAB>` the subcollections of
+`users/u1`. `--group` offers the root collection ids and the ones seen below documents while
+completing paths: a group that exists only deeper is offered once a path completion has found it
+(best effort; Firestore cannot list collection ids at every depth).
+
 Lookups are best effort (no candidates on any failure, 2 second limit) and cached under
 `~/.cache/firectl` (`$XDG_CACHE_HOME/firectl`): 10 minutes for answers, 60 seconds for failures, so
 an offline shell is not slowed on every keypress. Field names come from sampled documents.
