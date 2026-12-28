@@ -119,6 +119,22 @@ impl Authorized {
             | Cleared::Preview(..) => None,
         }
     }
+
+    /// The database list belongs to the project, so its connection names no database.
+    #[must_use]
+    pub fn names_database(&self) -> bool {
+        match &self.0 {
+            Cleared::Get(_)
+            | Cleared::Query(_)
+            | Cleared::Resume(..)
+            | Cleared::Aggregate(_)
+            | Cleared::Collections(_)
+            | Cleared::Indexes(_)
+            | Cleared::Databases
+            | Cleared::Write(..)
+            | Cleared::Preview(..) => true,
+        }
+    }
 }
 
 pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {

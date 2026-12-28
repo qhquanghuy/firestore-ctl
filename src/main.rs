@@ -117,9 +117,12 @@ async fn run() -> ExitCode {
     let outcome = async {
         let request = cli.into_request(io::stdin().lock())?;
         let authorized = app::authorize(&ctx, request)?;
-        let fs = grpc::connect(&target, deadline)
-            .await
-            .map_err(AppError::Gateway)?;
+        let fs = if authorized.names_database() {
+            grpc::connect(&target, deadline).await
+        } else {
+            grpc::connect_to_project(&target, deadline).await
+        }
+        .map_err(AppError::Gateway)?;
         if let Some((q, start)) = authorized.scan() {
             let mut stream = DocStream::new(opts, q.select.clone());
             let end = app::scan_from(&fs, q, start, page_size, |docs| {

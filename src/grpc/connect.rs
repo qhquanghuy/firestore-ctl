@@ -27,7 +27,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const CHANNEL_TIMEOUT: Duration = Duration::from_secs(5);
 const ROUTING_HEADER: &str = "x-goog-request-params";
 
-/// Names the database every request belongs to, so a named one is never replaced by `(default)`.
+/// Names the database a request belongs to, so a named one is never replaced by `(default)`; only
+/// the database list goes without it.
 pub(super) fn resource_prefix(t: &DbTarget) -> String {
     t.database_path()
 }
@@ -67,8 +68,9 @@ pub(super) fn routing_param(key: &str, value: &str) -> String {
 
 pub(super) fn routed<T>(message: T, key: &str, value: &str) -> Request<T> {
     let mut request = Request::new(message);
-    // The entry is percent-encoded ASCII, so this cannot fail; if it somehow did, the
-    // `google-cloud-resource-prefix` header still names the database.
+    // The entry is percent-encoded ASCII, so this cannot fail; if it somehow did, a connection
+    // that names a database still sends it in `google-cloud-resource-prefix`, and the database
+    // list only loses its routing hint.
     if let Ok(entry) = MetadataValue::try_from(routing_param(key, value)) {
         request.metadata_mut().insert(ROUTING_HEADER, entry);
     }
@@ -309,11 +311,11 @@ async fn google_headers() -> Result<GoogleAuthHeaders, GatewayError> {
     .map_err(|failure| credentials_error(source, &failure))
 }
 
-/// Every request carries `google-cloud-resource-prefix: projects/P/databases/D`, and no call
+/// Given a prefix, every request carries it as `google-cloud-resource-prefix`, and no call
 /// (stream included) may take longer than `deadline`. Opening takes at most 15 seconds:
 /// the credential source gets ten, the channel five.
 pub(super) async fn open(
-    t: &DbTarget,
+    prefix: Option<String>,
     endpoint: &Endpoint,
     deadline: CallDeadline,
 ) -> Result<GoogleApi<FirestoreClient<GoogleAuthMiddleware>>, GatewayError> {
@@ -324,7 +326,7 @@ pub(super) async fn open(
         ),
         Endpoint::Google => (GOOGLE_URL, google_headers().await?),
     };
-    let layer = GoogleAuthMiddlewareLayer::new(auth, Some(resource_prefix(t)))
+    let layer = GoogleAuthMiddlewareLayer::new(auth, prefix)
         .map_err(|e| other(format!("cannot set up Firestore headers: {e}")))?;
     timeout(
         CHANNEL_TIMEOUT,

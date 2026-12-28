@@ -1,4 +1,5 @@
-//! Every request names its database, so a named one is never replaced by `(default)`.
+//! Every request names its database, so a named one is never replaced by `(default)`; the
+//! database list alone names only the project.
 
 mod connect;
 mod errors;
@@ -28,8 +29,25 @@ use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
 use self::errors::{map_status, write_error};
 
 pub async fn connect(t: &DbTarget, deadline: CallDeadline) -> Result<GrpcFirestore, GatewayError> {
+    connect_with(t, deadline, Some(connect::resource_prefix(t))).await
+}
+
+/// For the database list only: it names no database, so it works when the target's database does
+/// not exist.
+pub async fn connect_to_project(
+    t: &DbTarget,
+    deadline: CallDeadline,
+) -> Result<GrpcFirestore, GatewayError> {
+    connect_with(t, deadline, None).await
+}
+
+async fn connect_with(
+    t: &DbTarget,
+    deadline: CallDeadline,
+    prefix: Option<String>,
+) -> Result<GrpcFirestore, GatewayError> {
     let endpoint = connect::endpoint(|name| std::env::var(name).ok());
-    connect::open(t, &endpoint, deadline)
+    connect::open(prefix, &endpoint, deadline)
         .await
         .map(|data| GrpcFirestore {
             target: t.clone(),
@@ -324,9 +342,13 @@ mod tests {
             connect::Endpoint::Emulator(format!("http://{}", listener.local_addr().unwrap()));
         let connected = target("p", "d");
         let deadline = CallDeadline::default();
-        let data = connect::open(&connected, &endpoint, deadline)
-            .await
-            .unwrap();
+        let data = connect::open(
+            Some(connect::resource_prefix(&connected)),
+            &endpoint,
+            deadline,
+        )
+        .await
+        .unwrap();
         let fs = GrpcFirestore {
             target: connected,
             data,

@@ -702,6 +702,34 @@ async fn databases_request_reaches_list_databases() {
 }
 
 #[test]
+fn only_the_databases_request_names_no_database() {
+    let names = |ctx: &Context, req: Request| authorize(ctx, req).unwrap().names_database();
+    let read_only = ctx_read_only();
+    assert!(!names(&read_only, Request::Databases));
+    let query = users_query(Vec::new(), Vec::new());
+    let count = AggregateQuery {
+        query: query.clone(),
+        aggregations: NonEmptyVec::try_from(vec![Aggregation::Count]).unwrap(),
+    };
+    for req in [
+        Request::Get(path("users/u1")),
+        Request::Query(query.clone()),
+        Request::Resume {
+            query,
+            after: path("users/u1"),
+        },
+        Request::Aggregate(count),
+        Request::Collections(None),
+        Request::Indexes("users".parse().unwrap()),
+        Request::Preview(delete("users/u1")),
+    ] {
+        assert!(names(&read_only, req.clone()), "{req:?}");
+    }
+    // A write never goes over the connection without a database.
+    assert!(names(&ctx_writable(), Request::Write(delete("users/u1"))));
+}
+
+#[test]
 fn exit_codes() {
     let p = || path("users/u1");
     let gw = |e: GatewayError| exit_code_value(&AppError::Gateway(e));
