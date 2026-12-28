@@ -4,8 +4,8 @@ use std::ops::ControlFlow;
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldPath,
-    IndexAdvice, Limit, Query, Write, project, required_index,
+    AggregateQuery, Aggregation, Change, CollectionId, Cursor, DbTarget, DocPath, Document,
+    FieldPath, IndexAdvice, Limit, Query, Refusal, UpdateTime, Write, project, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -20,6 +20,23 @@ pub enum Request {
     Collections(Option<DocPath>),
     Indexes(CollectionId),
     Write(Write),
+    // A read: it needs no write access.
+    Preview(Write),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    pub target: DbTarget,
+    pub path: DocPath,
+    /// `None`: there was no document.
+    pub read: Option<UpdateTime>,
+    pub outcome: Result<Planned, GatewayError>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planned {
+    pub changes: Vec<Change>,
+    pub guarded: Write,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +53,8 @@ pub enum Output {
         path: DocPath,
         result: Written,
     },
+    // Boxed: it is several times the size of the other variants.
+    Preview(Box<Preview>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -76,6 +95,7 @@ enum Cleared {
     Collections(Option<DocPath>),
     Indexes(CollectionId),
     Write(Write, WriteAccess),
+    Preview(Write, DbTarget),
 }
 
 impl Authorized {
@@ -90,7 +110,8 @@ impl Authorized {
             | Cleared::Aggregate(_)
             | Cleared::Collections(_)
             | Cleared::Indexes(_)
-            | Cleared::Write(..) => None,
+            | Cleared::Write(..)
+            | Cleared::Preview(..) => None,
         }
     }
 }
@@ -102,6 +123,7 @@ pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
             .authorize(&ctx.target)
             .map(|access| Cleared::Write(w, access))
             .map_err(AppError::WritesDisabled),
+        Request::Preview(w) => Ok(Cleared::Preview(w, ctx.target.clone())),
         Request::Get(p) => Ok(Cleared::Get(p)),
         Request::Query(q) => Ok(Cleared::Query(q)),
         Request::Resume { query, after } => Ok(Cleared::Resume(query, after)),
@@ -122,6 +144,10 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
                 result,
             })
             .map_err(AppError::Gateway),
+        Cleared::Preview(w, target) => {
+            let current = fs.get(w.path()).await.map_err(AppError::Gateway)?;
+            preview(target, &w, current).map(|p| Output::Preview(Box::new(p)))
+        }
         Cleared::Get(p) => fs
             .get(&p)
             .await
@@ -161,6 +187,30 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .map(Output::Indexes)
             .map_err(AppError::Gateway),
     }
+}
+
+/// The error the real write would fail with.
+#[must_use]
+pub fn refused(path: &DocPath, r: Refusal) -> GatewayError {
+    match r {
+        Refusal::Missing => GatewayError::NotFound(path.clone()),
+        Refusal::Exists => GatewayError::AlreadyExists(path.clone()),
+        Refusal::Changed => GatewayError::PreconditionFailed(path.clone()),
+    }
+}
+
+/// What `w` would do to `current`.
+pub fn preview(
+    target: DbTarget,
+    w: &Write,
+    _current: Option<Document>,
+) -> Result<Preview, AppError> {
+    Ok(Preview {
+        target,
+        path: w.path().clone(),
+        read: None,
+        outcome: Err(GatewayError::Other(String::new())),
+    })
 }
 
 async fn collect<F: Firestore>(

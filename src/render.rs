@@ -297,6 +297,7 @@ fn shape(o: &Output, typing: Typing) -> Shape {
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }
+        Output::Preview(_) => Shape::One(Json::Null),
     }
 }
 
@@ -389,6 +390,10 @@ fn grid(o: &Output) -> Grid {
         Output::Written { path, result } => {
             entries_grid(&written_entries(&path.to_string(), *result))
         }
+        Output::Preview(_) => Grid {
+            header: Vec::new(),
+            rows: Vec::new(),
+        },
     }
 }
 

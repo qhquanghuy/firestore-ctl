@@ -8,12 +8,14 @@ use std::ops::ControlFlow;
 use std::process::ExitCode;
 
 use clap::Parser as _;
-use firectl::app::{AppError, Context, Output, Request, authorize, run, scan, scan_from};
+use firectl::app::{
+    AppError, Context, Output, Planned, Preview, Request, authorize, run, scan, scan_from,
+};
 use firectl::cli::Cli;
 use firectl::domain::{
-    AggregateQuery, Aggregation, CallDeadline, CollectionPath, DbTarget, DeleteDoc, Direction,
-    DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, Limit, NonEmptyVec, Op,
-    OrderBy, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, Change, CollectionPath, DbTarget, DeleteDoc,
+    Direction, DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, Limit, NonEmptyVec,
+    Op, OrderBy, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
 };
 use firectl::exit::{exit_code, exit_code_value};
 use firectl::policy::{PolicyError, WriteDenied, WritePolicy};
@@ -528,6 +530,82 @@ async fn a_resumed_scan_starts_after_the_given_document() {
 
     let authorized = authorize(&ctx_read_only(), resume()).unwrap();
     assert_eq!(authorized.scan(), Some((&all, Some(&path("users/u2")))));
+}
+
+#[tokio::test]
+async fn a_preview_reads_once_and_writes_nothing() {
+    let read_at = doc("users/u1").update_time;
+    let unchanged = Guard::UnchangedSince(read_at);
+    let previewed = |p: &str, read, outcome| {
+        Ok(Output::Preview(Box::new(Preview {
+            target: default_target(),
+            path: path(p),
+            read,
+            outcome,
+        })))
+    };
+    let adds = |field: &str, value: Value, guarded| {
+        Ok(Planned {
+            changes: vec![Change {
+                field: field.parse().unwrap(),
+                before: None,
+                after: Some(value),
+            }],
+            guarded,
+        })
+    };
+    for ctx in [ctx_read_only(), ctx_writable()] {
+        let preview = async |w: Write| {
+            let fs = FakeFirestore::with(doc("users/u1"));
+            let out = exec(&ctx, &fs, Request::Preview(w)).await;
+            assert_eq!(fs.calls(), ["get"]);
+            assert_eq!(fs.stored(&path("users/u1")), Some(doc("users/u1")));
+            out
+        };
+
+        assert_eq!(
+            preview(update("users/u1", Guard::None)).await,
+            previewed(
+                "users/u1",
+                Some(read_at),
+                adds("age", Value::Int(7), update("users/u1", unchanged))
+            )
+        );
+        for (w, p, read, refusal, code) in [
+            (
+                delete("users/ghost"),
+                "users/ghost",
+                None,
+                GatewayError::NotFound(path("users/ghost")),
+                3,
+            ),
+            (
+                set("users/u1", SetMode::Create),
+                "users/u1",
+                Some(read_at),
+                GatewayError::AlreadyExists(path("users/u1")),
+                4,
+            ),
+            (
+                delete_guarded("users/u1", stale()),
+                "users/u1",
+                Some(read_at),
+                GatewayError::PreconditionFailed(path("users/u1")),
+                5,
+            ),
+        ] {
+            assert_eq!(preview(w).await, previewed(p, read, Err(refusal.clone())));
+            assert_eq!(exit_code_value(&AppError::Gateway(refusal)), code);
+        }
+        assert_eq!(
+            preview(set("users/new", SetMode::Overwrite(Guard::None))).await,
+            previewed(
+                "users/new",
+                None,
+                adds("name", "Bob".into(), set("users/new", SetMode::Create))
+            )
+        );
+    }
 }
 
 #[tokio::test]
