@@ -192,7 +192,11 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .await
             .map(Output::Indexes)
             .map_err(AppError::Gateway),
-        Cleared::Databases => Ok(Output::Databases(Vec::new())),
+        Cleared::Databases => fs
+            .list_databases()
+            .await
+            .map(Output::Databases)
+            .map_err(AppError::Gateway),
     }
 }
 

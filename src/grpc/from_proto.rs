@@ -110,8 +110,26 @@ pub(super) fn update_time(t: &prost_types::Timestamp) -> Result<UpdateTime, Gate
     timestamp(t).map(UpdateTime::new)
 }
 
-pub(super) fn databases(_r: admin::ListDatabasesResponse) -> Result<Vec<DatabaseId>, GatewayError> {
-    Ok(Vec::new())
+/// The project part of a name is not compared: Google may name the project by its number.
+pub(super) fn databases(r: admin::ListDatabasesResponse) -> Result<Vec<DatabaseId>, GatewayError> {
+    // A partial list would look complete.
+    if !r.unreachable.is_empty() {
+        return Err(other(format!(
+            "Firestore could not list the databases in {}",
+            r.unreachable.join(", ")
+        )));
+    }
+    r.databases
+        .into_iter()
+        .map(|database| {
+            let name = database.name;
+            name.rsplit_once("/databases/")
+                .ok_or_else(|| other(format!("database `{name}`: not a database name")))?
+                .1
+                .parse()
+                .map_err(|e| other(format!("database `{name}`: {e}")))
+        })
+        .collect()
 }
 
 /// Indexes the domain cannot express are skipped, never approximated; only the implicit trailing
