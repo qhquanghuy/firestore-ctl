@@ -143,7 +143,7 @@ firectl query users --all                        # every document, page by page 
 firectl query users --all --start-after users/u123   # resume after the last document a scan printed
 firectl query --group orders --where 'total > 100'     # every collection named "orders", any depth
 firectl query --group orders shops/s1            # only below one document
-firectl count users --where 'active == true' --sum balance --avg age
+firectl count users --where 'active == true' --sum balance --avg age   # sum/avg skip non-numbers; count includes them
 firectl describe users --sample 500            # types and presence of each field, from the first 500 documents by id
 firectl collections                              # root collections
 firectl collections users/u1                     # subcollections of a document
