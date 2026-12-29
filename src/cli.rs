@@ -18,9 +18,10 @@ use crate::complete::{
     group_completer, path_completer,
 };
 use crate::domain::{
-    AggregateQuery, Aggregation, AnyPath, CallDeadline, CollectionId, DatabaseId, DbTarget,
-    DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
-    ProjectId, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Write, check_field_ops,
+    AggregateQuery, Aggregation, AnyPath, CallDeadline, CollectionId, CollectionPath, DatabaseId,
+    DbTarget, DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec,
+    OrderBy, ProjectId, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Write,
+    check_field_ops,
 };
 use crate::parse::field_op::print_field_op;
 use crate::parse::{parse_field, split_unquoted};
@@ -117,6 +118,8 @@ Output:
   `query` stops at 100 documents unless --limit or --all; when it returns exactly 100 by
   default, a note on stderr says there may be more (stdout stays clean).
   `query --all` prints each page as it arrives; closing the reader (`| head`) stops it.
+  `describe` prints one line per field and says on stderr how it sampled (with
+  --format table, in its first line).
 
 Exit codes:
   (the process exit codes; match on these in scripts)
@@ -425,6 +428,20 @@ pub enum Cmd {
         #[arg(long, value_name = "FIELD", value_parser = strict_field, action = clap::ArgAction::Append, add = field_completer(FieldKind::Single))]
         avg: Vec<FieldPath>,
     },
+    /// Report each field's types and presence over a sample of documents.
+    ///
+    /// Reads the first N documents by document id in one call (Firestore has no random
+    /// sample) and prints one line per field: its types with counts, how many documents
+    /// hold it, and whether its types are mixed (two or more besides null).
+    #[command(after_long_help = SEE_ROOT_HELP)]
+    Describe {
+        /// Collection to sample, e.g. `users` or `users/u1/orders`.
+        #[arg(add = path_completer(PathKind::Collection))]
+        collection: CollectionPath,
+        /// How many documents to read: the first N by document id.
+        #[arg(long, value_name = "N", default_value_t = DEFAULT_LIMIT)]
+        sample: NonZeroU32,
+    },
     /// List collection ids: the root ones, or those under a document.
     #[command(after_long_help = SEE_ROOT_HELP)]
     Collections {
@@ -526,6 +543,7 @@ impl Cmd {
             Self::Get { .. }
             | Self::Query { .. }
             | Self::Count { .. }
+            | Self::Describe { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
             | Self::Databases
@@ -550,6 +568,7 @@ impl Cmd {
             }
             Self::Query { .. }
             | Self::Count { .. }
+            | Self::Describe { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
             | Self::Databases
@@ -781,6 +800,10 @@ impl Cli {
                 query: query(selection)?,
                 aggregations: aggregations(sum, avg)?,
             })),
+            Cmd::Describe { collection, sample } => Ok(Request::Describe {
+                collection,
+                sample: Limit::from(sample),
+            }),
             Cmd::Collections { parent } => Ok(Request::Collections(parent)),
             Cmd::Indexes { collection } => Ok(Request::Indexes(collection)),
             Cmd::Databases => Ok(Request::Databases),
@@ -1496,6 +1519,36 @@ mod tests {
         assert!(!cli.cmd.is_write());
         assert_eq!(cli.cmd.default_format(), Format::Jsonl);
         assert!(Cli::try_parse_from(["firectl", "--project", "p", "databases", "extra"]).is_err());
+    }
+
+    #[test]
+    fn describe_is_a_read_of_a_collection_sample() {
+        let describe = |collection: &str, sample: u32| Request::Describe {
+            collection: collection.parse().unwrap(),
+            sample: Limit::from(NonZeroU32::new(sample).unwrap()),
+        };
+        assert_eq!(request(&["describe", "users"]), Ok(describe("users", 100)));
+        assert_eq!(
+            request(&["describe", "users", "--sample", "5"]),
+            Ok(describe("users", 5))
+        );
+        assert_eq!(
+            request(&["describe", "users/u1/orders"]),
+            Ok(describe("users/u1/orders", 100))
+        );
+        let cli = parsed(&["describe", "users"]);
+        assert!(!cli.cmd.is_write());
+        assert_eq!(cli.cmd.default_format(), Format::Jsonl);
+        for args in [
+            &["describe", "users/u1"][..],
+            &["describe", "users", "--sample", "0"],
+            &["describe"],
+        ] {
+            let line = ["firectl", "--project", "p"]
+                .into_iter()
+                .chain(args.iter().copied());
+            assert!(Cli::try_parse_from(line).is_err(), "{args:?}");
+        }
     }
 
     const T: &str = "2026-01-05T10:00:00.123456789Z";

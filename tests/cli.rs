@@ -202,6 +202,32 @@ fn help_names_path_completion() {
 }
 
 #[test]
+fn help_documents_describe() {
+    firectl().arg("--help").assert().success().stdout(
+        contains("describe")
+            .and(contains(
+                "Report each field's types and presence over a sample of documents",
+            ))
+            .and(contains(
+                "`describe` prints one line per field and says on stderr how it sampled",
+            ))
+            .and(contains("FIRECTL_WRITABLE").not()),
+    );
+    firectl()
+        .args(["describe", "--help"])
+        .assert()
+        .success()
+        .stdout(
+            contains("--sample <N>")
+                .and(contains("the first N by document id"))
+                .and(contains("[default: 100]"))
+                .and(contains("Firestore has no random"))
+                .and(contains("run `firectl --help`"))
+                .and(contains("FIRECTL_WRITABLE").not()),
+        );
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([

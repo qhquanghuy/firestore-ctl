@@ -167,6 +167,32 @@ Terms: see `glossary.md`.
     give: without it, exit 8.
   - The tests use the fake only; the owner checks it once against a real project, also with a database that
     does not exist.
+- **`firectl describe <collection>` reports the shape of a sample (#8).**
+  - One RunQuery call with no filter and no order, limited to `--sample` (default 100, like `query`), so the
+    sample is the first N documents by document id: Firestore has no random sampling. It has the call deadline;
+    a large `--sample` holds N documents in memory, like `query --limit N`, and may need a longer `--timeout`.
+  - Per field path: nested maps flatten to dotted paths in the form `--where` and `--select` take (backticks for
+    odd names), 3 levels deep, with the same code as field completion. An array is one value of type array and is
+    not entered; a map below the third level is type map.
+  - Types: null, bool, int, double, string, timestamp, bytes, ref, geo, array, map; a reference into another
+    database is ref too. A field is mixed when it holds two or more types besides null: null is how an optional
+    field is usually left empty. int with double is mixed, though Firestore compares them as numbers.
+  - Output: jsonl by default (owner decision 2026-11-24, which overrides the issue's "table on a terminal"), one
+    record per field: `field`, `mixed`, `present`, `sampled`, `types` (type to count), keys in alphabetical
+    order. Counts, not shares, so nothing is rounded and each line stands alone; the share the issue asks for is
+    a type's count over `present`, exact for a script. `--format json` prints them as one array.
+    `--format table` shows shares in whole percent: nearest, but a minority is at least 1% and anything short of
+    all at most 99%.
+  - How it sampled is always stated. In jsonl and json it is a `note:` line on stderr, like the default-limit
+    note of `query`, so stdout holds only field records for `jq`; with `--format table` it is the first line.
+    The three texts: `sampled the first N documents of C by document id; Firestore has no random sample`,
+    `sampled all n documents of C (fewer than --sample N)`, `C has no documents` (exit 0; Firestore does not
+    tell an empty collection from a missing one).
+  - The sample query is built in one place (`app::sample_query`) and the flattening lives in `domain::shape`;
+    field completion uses both and keeps its sample of 20.
+  - Ruled out: the statement as a first jsonl record (a `jq` filter over the lines would meet a record of
+    another shape); a wrapper object for `--format json` (json would differ in shape from jsonl); a
+    whole-collection scan; `--where` and `--group` on describe (not asked for).
 - **Output format.**
   - jsonl is the default, on a terminal and in a pipe, with the two exceptions below: one compact JSON value
     per line (a document, a collection id, an index, a count, a write result). Humans and agents see the same

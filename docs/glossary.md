@@ -54,6 +54,9 @@ Add a term here before introducing a new concept; rename code when a term change
 | page | The documents one call of a scan returns, at most 300. | `Limit::PAGE` (domain/query.rs) |
 | cursor | The order values and doc path of the last document of a page; the next page starts after it. | `Cursor` (domain/query.rs) |
 | resume | `query --all --start-after <doc>`: a scan that starts after a given document, as if that document had ended a page. Its cursor is read from that document, one more call. | `app::scan_from` (app.rs) |
+| describe | `firectl describe <collection>`: the collection shape of the first N documents by document id (`--sample`, default 100), read in one call; it states how it sampled (stderr, or the first line of a table). Its sample holds whole, existing documents: it is not the document sample of completion (ids only, see "Completion"). | `Request::Describe` (app.rs) |
+| collection shape | Per field path of a sample (nested maps flattened as in field completion, 3 levels deep): the value types seen with their counts, and how many documents hold the field. Types: null, bool, int, double, string, timestamp, bytes, ref, geo, array, map. | `CollectionShape`, `FieldShape`, `ValueType` (domain/shape.rs) |
+| mixed field | A field of the sample with two or more types besides null: an `==` filter on it matches only the documents of one type. | `FieldShape::mixed` |
 | index advice | What firectl prints when a query needs a missing index: a composite `gcloud` command, or (single-field) a description + console URL. | `IndexAdvice` (domain/index.rs) |
 
 ## Writes
