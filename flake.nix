@@ -66,6 +66,13 @@
         checks = {
           default = firectl;
 
+          # nix build ships the same guide that `firectl --skill` prints.
+          skill = pkgs.runCommand "firectl-skill" { } ''
+            ${firectl}/bin/firectl --skill > skill.txt
+            diff -u ${firectl}/share/firectl/SKILL.md skill.txt
+            touch $out
+          '';
+
           clippy = craneLib.cargoClippy (
             checkArgs
             // {
