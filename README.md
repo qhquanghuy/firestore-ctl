@@ -110,6 +110,7 @@ firectl count users --where 'active == true' --sum balance --avg age
 firectl collections                              # root collections
 firectl collections users/u1                     # subcollections of a document
 firectl indexes orders                           # composite indexes of a collection id
+firectl databases                                # database ids of the project
 
 # Write (need FIRECTL_WRITABLE)
 firectl set users/u1 --data '{"name": "Ann", "age": 30}'     # create; exit 4 if it exists
@@ -319,8 +320,10 @@ A `--dry-run` that predicts a failure exits with that code.
 source <(FIRECTL_COMPLETE=zsh firectl)     # or FIRECTL_COMPLETE=bash; add to ~/.zshrc / ~/.bashrc
 ```
 
-TAB completes subcommands and flags, and, using the database you are addressing
-(`--project`/`FIRECTL_PROJECT`, `--database`/`FIRECTL_DATABASE`), collection ids and field names.
+TAB completes subcommands and flags, database ids for `--database`, and, using the database you are
+addressing (`--project`/`FIRECTL_PROJECT`, `--database`/`FIRECTL_DATABASE`), collection ids and
+field names. Database ids are cached per project; listing them needs permission to list the
+project's databases (`firectl databases` exits 8 without it).
 Lookups are best effort (no candidates on any failure, 2 second limit) and cached under
 `~/.cache/firectl` (`$XDG_CACHE_HOME/firectl`): 10 minutes for answers, 60 seconds for failures, so
 an offline shell is not slowed on every keypress. Field names come from sampled documents.

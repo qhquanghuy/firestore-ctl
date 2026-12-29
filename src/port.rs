@@ -1,8 +1,8 @@
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, CallDeadline, CollectionId, Cursor, DocPath, Document, IndexSpec,
-    Query, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, CollectionId, Cursor, DatabaseId, DocPath, Document,
+    IndexSpec, Query, UpdateTime, Value, Write,
 };
 use crate::policy::WriteAccess;
 
@@ -95,6 +95,9 @@ pub trait Firestore {
     ) -> Result<Vec<CollectionId>, GatewayError>;
 
     async fn list_indexes(&self, c: &CollectionId) -> Result<Vec<IndexInfo>, GatewayError>;
+
+    /// The databases of the connected target's project.
+    async fn list_databases(&self) -> Result<Vec<DatabaseId>, GatewayError>;
 
     /// An implementation connected to a different database must refuse the write. Firestore cannot
     /// combine `exists` with `update_time`, so a guard replaces the existence check. Every

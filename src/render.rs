@@ -84,6 +84,10 @@ pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) ->
                 rows: cs.iter().map(|c| vec![c.to_string()]).collect(),
             }),
             Output::Indexes(is) => table_text(&indexes_grid(is)),
+            Output::Databases(ds) => table_text(&Grid {
+                header: vec!["database".to_owned()],
+                rows: ds.iter().map(|d| vec![d.to_string()]).collect(),
+            }),
             Output::Written { path, result } => {
                 table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
             }
@@ -475,6 +479,9 @@ fn shape(o: &Output, command: Option<&[String]>, typing: Typing) -> Shape {
             Shape::Many(cs.iter().map(|c| Json::String(c.to_string())).collect())
         }
         Output::Indexes(is) => Shape::Many(is.iter().map(index_json).collect()),
+        Output::Databases(ds) => {
+            Shape::Many(ds.iter().map(|d| Json::String(d.to_string())).collect())
+        }
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }
@@ -1244,6 +1251,22 @@ mod tests {
         let t = render(&o, &table());
         assert!(t.lines().nth(1).unwrap().contains("collection"));
         assert!(t.contains("users") && t.contains("teams"));
+    }
+
+    #[test]
+    fn databases_render_as_ids() {
+        let o = Output::Databases(vec![
+            "(default)".parse().unwrap(),
+            "jobs-db".parse().unwrap(),
+        ]);
+        assert_eq!(render(&o, &jsonl()), "\"(default)\"\n\"jobs-db\"\n");
+        assert_eq!(
+            parse(&render(&o, &compact_json())),
+            json!(["(default)", "jobs-db"])
+        );
+        let t = render(&o, &table());
+        assert!(t.lines().nth(1).unwrap().contains("database"));
+        assert!(t.contains("(default)") && t.contains("jobs-db"));
     }
 
     #[test]

@@ -179,6 +179,20 @@ fn help_documents_dry_run() {
 }
 
 #[test]
+fn help_documents_the_databases_command() {
+    firectl().arg("--help").assert().success().stdout(
+        contains("databases")
+            .and(contains("List the database ids of the project"))
+            .and(contains("completes database ids")),
+    );
+    firectl()
+        .args(["databases", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("run `firectl --help`").and(contains("FIRECTL_WRITABLE").not()));
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([
@@ -586,6 +600,22 @@ fn a_call_past_its_deadline_exits_1_with_its_own_message() {
 }
 
 #[test]
+fn databases_stops_at_the_call_deadline() {
+    // Nobody accepts from it, so the channel opens and no answer ever comes.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    firectl()
+        .env(
+            "FIRESTORE_EMULATOR_HOST",
+            silent.local_addr().unwrap().to_string(),
+        )
+        .timeout(std::time::Duration::from_secs(10))
+        .args(["--project", "p", "--timeout", "1s", "databases"])
+        .assert()
+        .code(1)
+        .stderr("call exceeded 1s; raise --timeout\n");
+}
+
+#[test]
 fn an_invalid_timeout_is_a_usage_error() {
     firectl()
         .args(["--project", "p", "--timeout", "0s", "get", "users/u1"])
@@ -763,17 +793,23 @@ fn seeded_cache(collections: &[&str], fields: &[(&str, &[&str])]) -> tempfile::T
         .path()
         .join("firectl/p/(default)/emulator-127%2E0%2E0%2E1%3A1");
     std::fs::create_dir_all(&db).unwrap();
+    std::fs::write(db.join("collections.json"), cache_entry(collections)).unwrap();
+    for (collection, names) in fields {
+        std::fs::write(
+            db.join(format!("fields-c-{collection}.json")),
+            cache_entry(names),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+fn cache_entry(items: &[&str]) -> String {
     let written = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let entry =
-        |items: &[&str]| serde_json::json!({ "written": written, "items": items }).to_string();
-    std::fs::write(db.join("collections.json"), entry(collections)).unwrap();
-    for (collection, names) in fields {
-        std::fs::write(db.join(format!("fields-c-{collection}.json")), entry(names)).unwrap();
-    }
-    dir
+    serde_json::json!({ "written": written, "items": items }).to_string()
 }
 
 /// A lookup the cache does not answer fails at once against the dead emulator port.
@@ -818,6 +854,40 @@ fn cached_collections_are_offered_by_prefix() {
             None
         )),
         ["orders"]
+    );
+}
+
+#[test]
+fn cached_databases_are_offered_for_the_database_flag() {
+    let cache = tempfile::tempdir().unwrap();
+    let project = cache.path().join("firectl/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("databases-emulator-127%2E0%2E0%2E1%3A1.json"),
+        cache_entry(&["(default)", "jobs-db", "logs"]),
+    )
+    .unwrap();
+    let offered = |words: &[&str]| candidates_of(completion_cached(&cache, words, None));
+    assert_eq!(
+        offered(&["firectl", "--project", "p", "--database", "j"]),
+        ["jobs-db"]
+    );
+    // Quoted: bare parentheses break a bash command line.
+    assert_eq!(
+        offered(&[
+            "firectl",
+            "--project",
+            "p",
+            "query",
+            "users",
+            "--database",
+            ""
+        ]),
+        ["'(default)'", "jobs-db", "logs"]
+    );
+    assert_eq!(
+        offered(&["firectl", "--database", ""]),
+        Vec::<String>::new()
     );
 }
 

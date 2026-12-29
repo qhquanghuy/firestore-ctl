@@ -11,8 +11,8 @@ use gcloud_sdk::google::firestore::v1::value::ValueType;
 use gcloud_sdk::prost_types;
 
 use crate::domain::{
-    CollectionId, DbTarget, DocPath, Document, FieldPath, Fields, GeoPoint, IndexField, IndexMode,
-    IndexSpec, NonEmptyVec, QueryScope, ResourceNameError, Timestamp, UpdateTime, Value,
+    CollectionId, DatabaseId, DbTarget, DocPath, Document, FieldPath, Fields, GeoPoint, IndexField,
+    IndexMode, IndexSpec, NonEmptyVec, QueryScope, ResourceNameError, Timestamp, UpdateTime, Value,
 };
 use crate::port::{GatewayError, IndexInfo, IndexState};
 
@@ -108,6 +108,28 @@ fn reference(name: &str, t: &DbTarget) -> Result<Value, GatewayError> {
 
 pub(super) fn update_time(t: &prost_types::Timestamp) -> Result<UpdateTime, GatewayError> {
     timestamp(t).map(UpdateTime::new)
+}
+
+/// The project part of a name is not compared: Google may name the project by its number.
+pub(super) fn databases(r: admin::ListDatabasesResponse) -> Result<Vec<DatabaseId>, GatewayError> {
+    // A partial list would look complete.
+    if !r.unreachable.is_empty() {
+        return Err(other(format!(
+            "Firestore could not list the databases in {}",
+            r.unreachable.join(", ")
+        )));
+    }
+    r.databases
+        .into_iter()
+        .map(|database| {
+            let name = database.name;
+            name.rsplit_once("/databases/")
+                .ok_or_else(|| other(format!("database `{name}`: not a database name")))?
+                .1
+                .parse()
+                .map_err(|e| other(format!("database `{name}`: {e}")))
+        })
+        .collect()
 }
 
 /// Indexes the domain cannot express are skipped, never approximated; only the implicit trailing
@@ -300,6 +322,54 @@ mod tests {
             "2026-01-05T10:00:00.123456789Z"
         );
         assert_eq!(got.data, BTreeMap::from([("n".to_owned(), Value::Int(1))]));
+    }
+
+    fn database_list(names: &[&str], unreachable: &[&str]) -> admin::ListDatabasesResponse {
+        admin::ListDatabasesResponse {
+            databases: names
+                .iter()
+                .map(|name| admin::Database {
+                    name: (*name).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+            unreachable: unreachable.iter().map(|u| (*u).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn database_ids_come_from_resource_names() {
+        let ids = |names: &[&str]| databases(database_list(names, &[]));
+        // Google may name the project by its number.
+        let got = ids(&[
+            "projects/p/databases/(default)",
+            "projects/p/databases/jobs-db",
+            "projects/123456/databases/logs",
+        ]);
+        assert_eq!(
+            got,
+            Ok(["(default)", "jobs-db", "logs"]
+                .map(|id| id.parse().unwrap())
+                .to_vec())
+        );
+        assert!(matches!(
+            ids(&["projects/p/databases/Bad_Id"]),
+            Err(GatewayError::Other(m)) if m.contains("Bad_Id")
+        ));
+        assert!(matches!(ids(&["projects/p"]), Err(GatewayError::Other(_))));
+        assert_eq!(ids(&[]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn databases_with_unreachable_locations_are_an_error() {
+        let partial = database_list(
+            &["projects/p/databases/jobs-db"],
+            &["projects/p/locations/nam5"],
+        );
+        assert!(matches!(
+            databases(partial),
+            Err(GatewayError::Other(m)) if m.contains("nam5")
+        ));
     }
 
     #[test]

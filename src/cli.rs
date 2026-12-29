@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Request};
 use crate::codec::typed_json::{self, Envelope, Input};
-use crate::complete::{FieldKind, collection_completer, field_completer};
+use crate::complete::{FieldKind, collection_completer, database_completer, field_completer};
 use crate::domain::{
     AggregateQuery, Aggregation, AnyPath, CallDeadline, CollectionId, DatabaseId, DbTarget,
     DeleteDoc, DocPath, FieldOp, FieldPath, Fields, Filter, Guard, Limit, NonEmptyVec, OrderBy,
@@ -102,7 +102,7 @@ Environment:
 
 Completion:
   Add `source <(FIRECTL_COMPLETE=zsh firectl)` (or `FIRECTL_COMPLETE=bash`) to your rc file. TAB then
-  completes collection ids and field names from the database (needs --project or
+  completes database ids, and collection ids and field names from the database (needs --project or
   FIRECTL_PROJECT; answers are cached for 10 minutes in $XDG_CACHE_HOME/firectl).
 
 Output:
@@ -154,7 +154,7 @@ pub struct ConnArgs {
     pub project: Option<ProjectId>,
     /// Firestore database id. Default: the `FIRECTL_DATABASE` environment variable, else
     /// `(default)`.
-    #[arg(long, global = true, value_name = "DATABASE")]
+    #[arg(long, global = true, value_name = "DATABASE", add = database_completer())]
     pub database: Option<DatabaseId>,
     /// Deadline for each Firestore call (each page of `query --all`), e.g. 30s or 5m.
     /// Default: the `FIRECTL_TIMEOUT` environment variable, else 60s.
@@ -434,6 +434,9 @@ pub enum Cmd {
         #[arg(add = collection_completer())]
         collection: CollectionId,
     },
+    /// List the database ids of the project.
+    #[command(after_long_help = SEE_ROOT_HELP)]
+    Databases,
     /// Write a whole document. Creates it; fails with exit 4 if it exists, unless
     /// --overwrite or --merge.
     #[command(after_long_help = SEE_ROOT_HELP)]
@@ -517,6 +520,7 @@ impl Cmd {
             | Self::Count { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
+            | Self::Databases
             | Self::Completions { .. } => false,
         }
     }
@@ -540,6 +544,7 @@ impl Cmd {
             | Self::Count { .. }
             | Self::Collections { .. }
             | Self::Indexes { .. }
+            | Self::Databases
             | Self::Completions { .. } => Format::Jsonl,
         }
     }
@@ -770,6 +775,7 @@ impl Cli {
             })),
             Cmd::Collections { parent } => Ok(Request::Collections(parent)),
             Cmd::Indexes { collection } => Ok(Request::Indexes(collection)),
+            Cmd::Databases => Ok(Request::Databases),
             Cmd::Set {
                 path,
                 data,
@@ -1473,6 +1479,15 @@ mod tests {
     fn completions_is_not_a_request() {
         let cli = Cli::try_parse_from(["firectl", "completions", "bash"]).unwrap();
         assert!(matches!(cli.into_request(empty()), Err(AppError::Input(_))));
+    }
+
+    #[test]
+    fn databases_is_a_read_that_takes_no_argument() {
+        assert_eq!(request(&["databases"]), Ok(Request::Databases));
+        let cli = parsed(&["databases"]);
+        assert!(!cli.cmd.is_write());
+        assert_eq!(cli.cmd.default_format(), Format::Jsonl);
+        assert!(Cli::try_parse_from(["firectl", "--project", "p", "databases", "extra"]).is_err());
     }
 
     const T: &str = "2026-01-05T10:00:00.123456789Z";

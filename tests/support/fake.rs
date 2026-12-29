@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use firectl::domain::{
-    AggregateQuery, Aggregation, CollectionId, Cursor, DbTarget, DocPath, Document, FieldOp,
-    Fields, Guard, Op, Query, SetMode, Timestamp, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CollectionId, Cursor, DatabaseId, DbTarget, DocPath, Document,
+    FieldOp, Fields, Guard, Op, Query, SetMode, Timestamp, UpdateTime, Value, Write,
 };
 use firectl::policy::WriteAccess;
 use firectl::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -289,6 +289,11 @@ impl Firestore for FakeFirestore {
     async fn list_indexes(&self, _c: &CollectionId) -> Result<Vec<IndexInfo>, GatewayError> {
         self.record("list_indexes");
         Ok(Vec::new())
+    }
+
+    async fn list_databases(&self) -> Result<Vec<DatabaseId>, GatewayError> {
+        self.record("list_databases");
+        Ok(vec![self.target.database.clone()])
     }
 
     async fn write(&self, w: &Write, access: &WriteAccess) -> Result<Written, GatewayError> {

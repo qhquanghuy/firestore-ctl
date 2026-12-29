@@ -1,4 +1,5 @@
-//! Every request names its database, so a named one is never replaced by `(default)`.
+//! Every request names its database, so a named one is never replaced by `(default)`; the
+//! database list alone names only the project.
 
 mod connect;
 mod errors;
@@ -10,8 +11,8 @@ mod to_proto;
 use std::fmt;
 use std::future::Future;
 
-use gcloud_sdk::google::firestore::admin::v1::ListIndexesRequest;
 use gcloud_sdk::google::firestore::admin::v1::firestore_admin_client::FirestoreAdminClient;
+use gcloud_sdk::google::firestore::admin::v1::{ListDatabasesRequest, ListIndexesRequest};
 use gcloud_sdk::google::firestore::v1 as proto;
 use gcloud_sdk::google::firestore::v1::batch_get_documents_response::Result as BatchResult;
 use gcloud_sdk::google::firestore::v1::firestore_client::FirestoreClient;
@@ -19,7 +20,8 @@ use gcloud_sdk::tonic::{Request, Status, Streaming};
 use gcloud_sdk::{GoogleApi, GoogleAuthMiddleware};
 
 use crate::domain::{
-    AggregateQuery, CallDeadline, CollectionId, Cursor, DbTarget, DocPath, Document, Query, Write,
+    AggregateQuery, CallDeadline, CollectionId, Cursor, DatabaseId, DbTarget, DocPath, Document,
+    Query, Write,
 };
 use crate::policy::WriteAccess;
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -27,8 +29,25 @@ use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
 use self::errors::{map_status, write_error};
 
 pub async fn connect(t: &DbTarget, deadline: CallDeadline) -> Result<GrpcFirestore, GatewayError> {
+    connect_with(t, deadline, Some(connect::resource_prefix(t))).await
+}
+
+/// For the database list only: it names no database, so it works when the target's database does
+/// not exist.
+pub async fn connect_to_project(
+    t: &DbTarget,
+    deadline: CallDeadline,
+) -> Result<GrpcFirestore, GatewayError> {
+    connect_with(t, deadline, None).await
+}
+
+async fn connect_with(
+    t: &DbTarget,
+    deadline: CallDeadline,
+    prefix: Option<String>,
+) -> Result<GrpcFirestore, GatewayError> {
     let endpoint = connect::endpoint(|name| std::env::var(name).ok());
-    connect::open(t, &endpoint, deadline)
+    connect::open(prefix, &endpoint, deadline)
         .await
         .map(|data| GrpcFirestore {
             target: t.clone(),
@@ -238,6 +257,19 @@ impl Firestore for GrpcFirestore {
             .collect())
     }
 
+    async fn list_databases(&self) -> Result<Vec<DatabaseId>, GatewayError> {
+        let parent = format!("projects/{}", self.target.project);
+        let request = ListDatabasesRequest {
+            parent: parent.clone(),
+            ..Default::default()
+        };
+        self.admin()
+            .list_databases(connect::routed(request, "parent", &parent))
+            .await
+            .map_err(|s| self.read_error(&s))
+            .and_then(|response| from_proto::databases(response.into_inner()))
+    }
+
     async fn write(&self, w: &Write, access: &WriteAccess) -> Result<Written, GatewayError> {
         if access.target() != &self.target {
             return Err(GatewayError::Other(format!(
@@ -310,9 +342,13 @@ mod tests {
             connect::Endpoint::Emulator(format!("http://{}", listener.local_addr().unwrap()));
         let connected = target("p", "d");
         let deadline = CallDeadline::default();
-        let data = connect::open(&connected, &endpoint, deadline)
-            .await
-            .unwrap();
+        let data = connect::open(
+            Some(connect::resource_prefix(&connected)),
+            &endpoint,
+            deadline,
+        )
+        .await
+        .unwrap();
         let fs = GrpcFirestore {
             target: connected,
             data,
