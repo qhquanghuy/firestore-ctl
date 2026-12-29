@@ -107,6 +107,7 @@ firectl query users --all --start-after users/u123   # resume after the last doc
 firectl query --group orders --where 'total > 100'     # every collection named "orders", any depth
 firectl query --group orders shops/s1            # only below one document
 firectl count users --where 'active == true' --sum balance --avg age
+firectl describe users --sample 500            # types and presence of each field, from the first 500 documents by id
 firectl collections                              # root collections
 firectl collections users/u1                     # subcollections of a document
 firectl indexes orders                           # composite indexes of a collection id
@@ -225,6 +226,14 @@ missed or seen twice.
 
 A scan that broke partway resumes with `--start-after <the last _path printed>`, on the same query.
 It keeps the order of `--order-by` and the filters. A start document that is gone exits 3.
+
+`describe` prints one line per field with counts, e.g.
+`{"field":"age","mixed":true,"present":3,"sampled":4,"types":{"int":2,"string":1}}` (keys in
+alphabetical order), and says on stderr how it sampled: Firestore has no random sample, so it
+reads the first N documents by document id (`--sample`, default 100). `--format table` shows
+shares in percent, with that statement as its first line. A field is mixed when it holds two or
+more types besides null; an `==` filter on it matches only one of them. For example,
+`firectl describe users | jq -r 'select(.mixed) | .field'` lists the mixed fields.
 
 ### Guarded writes
 
