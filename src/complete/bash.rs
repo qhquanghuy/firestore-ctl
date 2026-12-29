@@ -60,7 +60,13 @@ fn bash_word(candidate: &str, cursor: Cursor) -> Option<String> {
     match cursor {
         _ if candidate.chars().all(is_plain) => Some(candidate.to_owned()),
         Cursor::Unknown => None,
-        Cursor::Bare => Some(format!("'{}'", single(candidate))),
+        Cursor::Bare => {
+            // clap's script adds no space only after a final `/`, so it stays outside the quote.
+            let (quoted, slash) = candidate
+                .strip_suffix('/')
+                .map_or((candidate, ""), |stem| (stem, "/"));
+            Some(format!("'{}'{slash}", single(quoted)))
+        }
         Cursor::Single => Some(single(candidate)),
         Cursor::Double => Some(
             candidate
@@ -279,6 +285,8 @@ mod tests {
             "(default)",
             "a!b",
             "say \"hi\" $HOME `id`",
+            "users/a@b.com/",
+            "users/it's!/",
         ];
         for candidate in candidates {
             let bare = bash_word(candidate, Cursor::Bare).unwrap();
@@ -295,6 +303,9 @@ mod tests {
                 format!("<{candidate}>"),
                 "double {double}"
             );
+            for word in [bare, single, double] {
+                assert_eq!(word.ends_with('/'), candidate.ends_with('/'), "{word}");
+            }
         }
     }
 
