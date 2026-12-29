@@ -88,6 +88,7 @@ pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) ->
                 header: vec!["database".to_owned()],
                 rows: ds.iter().map(|d| vec![d.to_string()]).collect(),
             }),
+            Output::Described { .. } => String::new(),
             Output::Written { path, result } => {
                 table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
             }
@@ -106,6 +107,16 @@ pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) ->
             .map(|j| line(&json_text(&j, Layout::Compact)))
             .collect(),
     }
+}
+
+#[must_use]
+pub fn sampling_note(_o: &Output, _opts: &RenderOpts) -> Option<String> {
+    None
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used once describe renders"))]
+fn percent(_count: usize, _of: usize) -> String {
+    String::new()
 }
 
 /// [`render`] for documents that arrive page by page: the pages and the end, joined, are the same
@@ -482,6 +493,7 @@ fn shape(o: &Output, command: Option<&[String]>, typing: Typing) -> Shape {
         Output::Databases(ds) => {
             Shape::Many(ds.iter().map(|d| Json::String(d.to_string())).collect())
         }
+        Output::Described { .. } => Shape::Many(Vec::new()),
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }
@@ -634,12 +646,14 @@ fn table_text(g: &Grid) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use super::*;
     use crate::app::Planned;
     use crate::domain::arb;
     use crate::domain::{
-        Aggregation, Change, DeleteDoc, Document, Fields, Filter, Guard, OrderBy, Query, Scope,
-        Value, Write, required_index,
+        Aggregation, Change, CollectionShape, DeleteDoc, Document, Fields, Filter, Guard, Limit,
+        OrderBy, Query, Scope, Value, Write, required_index,
     };
     use crate::policy::WritePolicy;
     use crate::port::{AggregateResult, GatewayError, IndexInfo, IndexState, Written};
@@ -1267,6 +1281,152 @@ mod tests {
         let t = render(&o, &table());
         assert!(t.lines().nth(1).unwrap().contains("database"));
         assert!(t.contains("(default)") && t.contains("jobs-db"));
+    }
+
+    fn sample_docs() -> Vec<Document> {
+        let city = [("city".to_owned(), "Oslo".into())].into_iter().collect();
+        vec![
+            doc(
+                "users/u1",
+                &[("age", Value::Int(1)), ("address", Value::Map(city))],
+            ),
+            doc("users/u2", &[("age", "x".into())]),
+            doc("users/u3", &[("age", Value::Null), ("name", "Ann".into())]),
+            doc("users/u4", &[("my-field", Value::Bool(true))]),
+        ]
+    }
+
+    fn described(collection: &str, sample: u32, docs: &[Document]) -> Output {
+        Output::Described {
+            collection: collection.parse().unwrap(),
+            sample: Limit::from(NonZeroU32::new(sample).unwrap()),
+            shape: CollectionShape::of(docs),
+        }
+    }
+
+    fn of_four(field: &str, mixed: bool, present: usize, types: &Json) -> Json {
+        json!({"field": field, "mixed": mixed, "present": present, "sampled": 4, "types": types})
+    }
+
+    #[test]
+    fn describe_prints_one_jsonl_line_per_field() {
+        let o = described("users", 4, &sample_docs());
+        let records = vec![
+            of_four("address", false, 1, &json!({"map": 1})),
+            of_four("address.city", false, 1, &json!({"string": 1})),
+            of_four("age", true, 3, &json!({"int": 1, "null": 1, "string": 1})),
+            of_four("`my-field`", false, 1, &json!({"bool": 1})),
+            of_four("name", false, 1, &json!({"string": 1})),
+        ];
+        let lines = render(&o, &jsonl());
+        assert_eq!(lines.lines().map(parse).collect::<Vec<_>>(), records);
+        assert_eq!(
+            lines.lines().nth(2),
+            Some(
+                r#"{"field":"age","mixed":true,"present":3,"sampled":4,"types":{"int":1,"null":1,"string":1}}"#
+            )
+        );
+        assert_eq!(parse(&render(&o, &compact_json())), Json::Array(records));
+        let empty = described("users", 4, &[]);
+        assert_eq!(render(&empty, &jsonl()), "");
+        assert_eq!(render(&empty, &compact_json()), "[]\n");
+    }
+
+    #[test]
+    fn describe_table_states_the_sample_first() {
+        let extra = [
+            vec![("a\u{1b}b", Value::Bool(true)), ("n", "x".into())],
+            vec![("n", "y".into())],
+            vec![("n", Value::Int(1))],
+            Vec::new(),
+        ];
+        let docs: Vec<Document> = sample_docs()
+            .into_iter()
+            .zip(extra)
+            .map(|(d, fields)| {
+                let added = fields.into_iter().map(|(k, v)| (k.to_owned(), v));
+                Document {
+                    data: d.data.into_iter().chain(added).collect(),
+                    ..d
+                }
+            })
+            .collect();
+        let out = render(&described("users", 4, &docs), &table());
+        assert_eq!(
+            out.lines().next(),
+            Some(
+                "sampled the first 4 documents of users by document id; Firestore has no random sample"
+            )
+        );
+        let header = ["field", "types", "presence", "mixed"];
+        assert_eq!(cells(out.lines().nth(2).unwrap()), header);
+        let row = |field: &str| {
+            out.lines()
+                .map(cells)
+                .find(|row| row.first().is_some_and(|c| c == field))
+                .unwrap()
+        };
+        assert_eq!(
+            row("age"),
+            ["age", "null 33%, int 33%, string 33%", "75%", "mixed"]
+        );
+        assert_eq!(row("n"), ["n", "string 67%, int 33%", "75%", "mixed"]);
+        assert_eq!(row(r"`a\u{1b}b`"), [r"`a\u{1b}b`", "bool 100%", "25%", ""]);
+        assert!(!out.contains('\u{1b}'), "{out}");
+
+        let empty = render(&described("users", 4, &[]), &table());
+        assert_eq!(empty.lines().next(), Some("users has no documents"));
+        assert_eq!(cells(empty.lines().nth(2).unwrap()), header);
+    }
+
+    #[test]
+    fn the_sampling_statement_goes_to_stderr_unless_table() {
+        let docs = |n: usize| vec![doc("users/u1", &[]); n];
+        let o = described("users", 4, &docs(4));
+        let note = "note: sampled the first 4 documents of users by document id; Firestore has no random sample\n";
+        for opts in [jsonl(), compact_json()] {
+            assert_eq!(sampling_note(&o, &opts).as_deref(), Some(note));
+        }
+        assert_eq!(sampling_note(&o, &table()), None);
+        for (collection, sampled, note) in [
+            (
+                "users",
+                37,
+                "note: sampled all 37 documents of users (fewer than --sample 100)\n",
+            ),
+            ("users", 0, "note: users has no documents\n"),
+            ("u\u{1b}s", 0, "note: u\\u{1b}s has no documents\n"),
+        ] {
+            let o = described(collection, 100, &docs(sampled));
+            assert_eq!(sampling_note(&o, &jsonl()).as_deref(), Some(note));
+        }
+        for other in [documents(Vec::new()), Output::Collections(Vec::new())] {
+            for opts in [jsonl(), compact_json(), table()] {
+                assert_eq!(sampling_note(&other, &opts), None);
+            }
+        }
+    }
+
+    #[test]
+    fn percent_rounds_but_never_hides_a_minority() {
+        let shares = [
+            (1, 1),
+            (1, 2),
+            (1, 3),
+            (2, 3),
+            (1, 1000),
+            (999, 1000),
+            (5, 1000),
+            (995, 1000),
+            (0, 5),
+            (0, 0),
+        ];
+        assert_eq!(
+            shares.map(|(count, of)| percent(count, of)),
+            [
+                "100%", "50%", "33%", "67%", "1%", "99%", "1%", "99%", "0%", "0%"
+            ]
+        );
     }
 
     #[test]

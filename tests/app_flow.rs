@@ -9,13 +9,14 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 use firectl::app::{
-    AppError, Context, Output, Planned, Preview, Request, authorize, run, scan, scan_from,
+    AppError, Context, Output, Planned, Preview, Request, authorize, run, sample_query, scan,
+    scan_from,
 };
 use firectl::cli::Cli;
 use firectl::domain::{
-    AggregateQuery, Aggregation, CallDeadline, Change, CollectionPath, DbTarget, DeleteDoc,
-    Direction, DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, Limit, NonEmptyVec,
-    Op, OrderBy, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
+    AggregateQuery, Aggregation, CallDeadline, Change, CollectionPath, CollectionShape, DbTarget,
+    DeleteDoc, Direction, DocPath, Document, FieldOp, Fields, Filter, Guard, IndexAdvice, Limit,
+    NonEmptyVec, Op, OrderBy, Query, Scope, SetDoc, SetMode, UpdateDoc, UpdateTime, Value, Write,
 };
 use firectl::exit::{exit_code, exit_code_value};
 use firectl::policy::{PolicyError, WriteDenied, WritePolicy};
@@ -699,6 +700,54 @@ async fn databases_request_reaches_list_databases() {
     let r = exec(&ctx_read_only(), &fs, Request::Databases).await;
     assert_eq!(r, Ok(Output::Databases(vec!["d".parse().unwrap()])));
     assert_eq!(fs.calls(), ["list_databases"]);
+}
+
+#[tokio::test]
+async fn describe_reads_one_sample_of_the_first_documents_by_id() {
+    let collection: CollectionPath = "users".parse().unwrap();
+    let sample = Limit::from(NonZeroU32::new(2).unwrap());
+    let scope = Scope::Collection(collection.clone());
+    assert_eq!(
+        sample_query(scope.clone(), sample),
+        Query {
+            scope,
+            filters: Vec::new(),
+            order: Vec::new(),
+            limit: Some(sample),
+            offset: 0,
+            select: None,
+        }
+    );
+
+    let aged = |p: &str, age: Value| Document {
+        data: Fields::from([("age".to_owned(), age)]),
+        ..doc(p)
+    };
+    let u1 = aged("users/u1", Value::Int(1));
+    let u2 = aged("users/u2", "x".into());
+    let fs = FakeFirestore::with_all([
+        aged("users/u3", Value::Int(3)),
+        u1.clone(),
+        u2.clone(),
+        doc("shops/s1"),
+    ]);
+    let request = Request::Describe {
+        collection: collection.clone(),
+        sample,
+    };
+    let r = exec(&ctx_read_only(), &fs, request.clone()).await;
+    assert_eq!(
+        r,
+        Ok(Output::Described {
+            collection,
+            sample,
+            shape: CollectionShape::of(&[u1, u2]),
+        })
+    );
+    assert_eq!(fs.calls(), ["query"]);
+    let authorized = authorize(&ctx_read_only(), request).unwrap();
+    assert!(authorized.names_database());
+    assert!(authorized.scan().is_none());
 }
 
 #[test]

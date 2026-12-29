@@ -4,9 +4,9 @@ use std::ops::ControlFlow;
 use thiserror::Error;
 
 use crate::domain::{
-    AggregateQuery, Aggregation, Change, CollectionId, Cursor, DatabaseId, DbTarget, DocPath,
-    Document, FieldPath, Fields, IndexAdvice, Limit, Plan, Query, Refusal, UpdateTime, Write, diff,
-    project, required_index,
+    AggregateQuery, Aggregation, Change, CollectionId, CollectionPath, CollectionShape, Cursor,
+    DatabaseId, DbTarget, DocPath, Document, FieldPath, Fields, IndexAdvice, Limit, Plan, Query,
+    Refusal, Scope, UpdateTime, Write, diff, project, required_index,
 };
 use crate::policy::{PolicyError, WriteAccess, WriteDenied, WritePolicy};
 use crate::port::{AggregateResult, Firestore, GatewayError, IndexInfo, Written};
@@ -16,11 +16,18 @@ pub enum Request {
     Get(DocPath),
     Query(Query),
     // A resume is a scan, so it ignores the limit; the CLI cannot build one with a limit.
-    Resume { query: Query, after: DocPath },
+    Resume {
+        query: Query,
+        after: DocPath,
+    },
     Aggregate(AggregateQuery),
     Collections(Option<DocPath>),
     Indexes(CollectionId),
     Databases,
+    Describe {
+        collection: CollectionPath,
+        sample: Limit,
+    },
     Write(Write),
     // A read: it needs no write access.
     Preview(Write),
@@ -52,6 +59,11 @@ pub enum Output {
     Collections(Vec<CollectionId>),
     Indexes(Vec<IndexInfo>),
     Databases(Vec<DatabaseId>),
+    Described {
+        collection: CollectionPath,
+        sample: Limit,
+        shape: CollectionShape,
+    },
     Written {
         path: DocPath,
         result: Written,
@@ -98,6 +110,7 @@ enum Cleared {
     Collections(Option<DocPath>),
     Indexes(CollectionId),
     Databases,
+    Describe(CollectionPath, Limit),
     Write(Write, WriteAccess),
     Preview(Write, DbTarget),
 }
@@ -115,6 +128,7 @@ impl Authorized {
             | Cleared::Collections(_)
             | Cleared::Indexes(_)
             | Cleared::Databases
+            | Cleared::Describe(..)
             | Cleared::Write(..)
             | Cleared::Preview(..) => None,
         }
@@ -131,6 +145,7 @@ impl Authorized {
             | Cleared::Aggregate(_)
             | Cleared::Collections(_)
             | Cleared::Indexes(_)
+            | Cleared::Describe(..)
             | Cleared::Write(..)
             | Cleared::Preview(..) => true,
         }
@@ -152,8 +167,21 @@ pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
         Request::Collections(parent) => Ok(Cleared::Collections(parent)),
         Request::Indexes(c) => Ok(Cleared::Indexes(c)),
         Request::Databases => Ok(Cleared::Databases),
+        Request::Describe { collection, sample } => Ok(Cleared::Describe(collection, sample)),
     }
     .map(Authorized)
+}
+
+#[must_use]
+pub fn sample_query(scope: Scope, _size: Limit) -> Query {
+    Query {
+        scope,
+        filters: Vec::new(),
+        order: Vec::new(),
+        limit: None,
+        offset: 0,
+        select: None,
+    }
 }
 
 pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppError> {
@@ -213,6 +241,11 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .await
             .map(Output::Databases)
             .map_err(AppError::Gateway),
+        Cleared::Describe(collection, sample) => Ok(Output::Described {
+            collection,
+            sample,
+            shape: CollectionShape::of(&[]),
+        }),
     }
 }
 
