@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
 use std::io::Read;
@@ -28,6 +29,15 @@ use crate::parse::{parse_field, split_unquoted};
 use crate::render::{Format, Layout, RenderOpts, Typing};
 
 const DEFAULT_LIMIT: NonZeroU32 = NonZeroU32::new(100).unwrap();
+
+// One source: the Nix package installs this same file.
+pub const SKILL: &str = include_str!("../SKILL.md");
+
+/// Answered before clap parses, which would ask for a subcommand first.
+#[must_use]
+pub fn asks_for_skill(_args: impl IntoIterator<Item = OsString>) -> bool {
+    false
+}
 
 const SEE_ROOT_HELP: &str =
     "Value syntax, field quoting, typed JSON tags and exit codes: run `firectl --help`.";
@@ -908,6 +918,27 @@ mod tests {
 
     fn field(s: &str) -> FieldPath {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn only_a_lone_skill_flag_asks_for_the_guide() {
+        let asks = |args: &[&str]| asks_for_skill(args.iter().map(OsString::from));
+        for args in [
+            &["firectl", "--skill"][..],
+            &["/nix/store/x-firectl/bin/firectl", "--skill"],
+        ] {
+            assert!(asks(args), "{args:?}");
+        }
+        for args in [
+            &["firectl"][..],
+            &["firectl", "--skill", "get", "u/1"],
+            &["firectl", "--project", "p", "--skill"],
+            &["firectl", "get", "--skill"],
+            &["firectl", "--skil"],
+            &["firectl", "skill"],
+        ] {
+            assert!(!asks(args), "{args:?}");
+        }
     }
 
     #[test]

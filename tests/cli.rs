@@ -228,6 +228,51 @@ fn help_documents_describe() {
 }
 
 #[test]
+fn skill_prints_the_bundled_guide() {
+    let guide = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SKILL.md")).unwrap();
+    firectl()
+        .arg("--skill")
+        .assert()
+        .success()
+        .stdout(guide.clone())
+        .stderr("");
+    let (name, description) = guide
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .and_then(|(frontmatter, _)| frontmatter.split_once('\n'))
+        .unwrap();
+    assert_eq!(name, "name: firectl");
+    let description = description.strip_prefix("description: ").unwrap();
+    // A plain YAML value on one line.
+    assert!(
+        !description.is_empty() && !description.contains(": ") && !description.contains('\n'),
+        "{description}"
+    );
+}
+
+#[test]
+fn skill_never_names_the_write_switch() {
+    firectl()
+        .arg("--skill")
+        .assert()
+        .success()
+        .stdout(contains("FIRECTL_WRITABLE").not());
+}
+
+#[test]
+fn help_points_agents_to_the_skill() {
+    const POINTER: &str = "Agents: run `firectl --skill` first";
+    for flag in ["--help", "-h"] {
+        firectl()
+            .arg(flag)
+            .assert()
+            .success()
+            .stdout(contains(POINTER).and(contains("FIRECTL_WRITABLE").not()));
+    }
+    firectl().assert().code(2).stderr(contains(POINTER));
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([
