@@ -35,12 +35,15 @@ pub const SKILL: &str = include_str!("../SKILL.md");
 
 /// Answered before clap parses, which would ask for a subcommand first.
 #[must_use]
-pub fn asks_for_skill(_args: impl IntoIterator<Item = OsString>) -> bool {
-    false
+pub fn asks_for_skill(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().skip(1).eq([OsString::from("--skill")])
 }
 
 const SEE_ROOT_HELP: &str =
     "Value syntax, field quoting, typed JSON tags and exit codes: run `firectl --help`.";
+
+const SKILL_POINTER: &str =
+    "Agents: run `firectl --skill` first; it prints the guide for coding agents.";
 
 const LONG_HELP: &str = r#"Values (--where, --set, lists):
   null  true  false     literals
@@ -150,8 +153,10 @@ Exit codes:
 /// Reads work everywhere; writes (`set`, `update`, `delete`) work only on databases
 /// the operator has enabled for writing, and fail with exit code 6 otherwise. `--dry-run`
 /// previews a write anywhere.
+///
+/// Agents: run `firectl --skill` first; it prints the guide for coding agents.
 #[derive(Debug, Parser)]
-#[command(name = "firectl", version, after_long_help = LONG_HELP)]
+#[command(name = "firectl", version, after_help = SKILL_POINTER, after_long_help = LONG_HELP)]
 pub struct Cli {
     #[command(flatten)]
     pub conn: ConnArgs,

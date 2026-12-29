@@ -8,7 +8,7 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory as _, Parser as _};
 use clap_complete::CompleteEnv;
 use firectl::app::{self, AppError, Context, Output};
-use firectl::cli::{Cli, Cmd, apply_words, truncation_note};
+use firectl::cli::{Cli, Cmd, SKILL, apply_words, asks_for_skill, truncation_note};
 use firectl::complete::{COMPLETE_VAR, registration_line, shells};
 use firectl::domain::DbTarget;
 use firectl::exit::exit_code;
@@ -68,6 +68,9 @@ fn main() -> ExitCode {
         .var(COMPLETE_VAR)
         .shells(shells())
         .complete();
+    if asks_for_skill(std::env::args_os()) {
+        return emit(SKILL);
+    }
     run()
 }
 
