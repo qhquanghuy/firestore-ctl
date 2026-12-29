@@ -38,7 +38,7 @@ Firestore bills every document a query returns. So:
   `firectl query orders --where 'status == "failed"' --order-by createdAt:desc --limit 10`
 - Count with `count`, not by fetching: `firectl count orders --where 'status == "failed"'`
   prints `{"count":N}`. `--sum <field>` and `--avg <field>` add the sum and the average of
-  a field.
+  a field; `count` then covers only the documents that have every such field.
 - Keep output small: `--select status,total` returns only those fields.
 - `query` stops at 100 documents unless `--limit N` or `--all`; a note on stderr says when it
   stopped at that default.
