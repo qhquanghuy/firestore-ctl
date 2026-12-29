@@ -20,13 +20,12 @@
         pkgs = nixpkgs.legacyPackages.${system};
         craneLib = crane.mkLib pkgs;
 
-        # The Cargo sources and the agent guide SKILL.md at the root, for `firectl --skill`.
-        # maybeMissing: the build does not need the guide to exist.
+        # SKILL.md is in the source: firectl --skill embeds it and the package installs it.
         src = pkgs.lib.fileset.toSource {
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
             (craneLib.fileset.commonCargoSources ./.)
-            (pkgs.lib.fileset.maybeMissing ./SKILL.md)
+            ./SKILL.md
           ];
         };
 
@@ -46,7 +45,15 @@
         devArtifacts = craneLib.buildDepsOnly devArgs;
         checkArgs = devArgs // { cargoArtifacts = devArtifacts; };
 
-        firectl = craneLib.buildPackage (releaseArgs // { doCheck = false; });
+        firectl = craneLib.buildPackage (
+          releaseArgs
+          // {
+            doCheck = false;
+            postInstall = ''
+              install -Dm644 SKILL.md "$out/share/firectl/SKILL.md"
+            '';
+          }
+        );
 
         # Portable release binary: statically linked against musl, so it runs on any
         # x86_64 Linux. The default package links against /nix/store and only runs where
@@ -65,6 +72,13 @@
 
         checks = {
           default = firectl;
+
+          # nix build ships the same guide that `firectl --skill` prints.
+          skill = pkgs.runCommand "firectl-skill" { } ''
+            ${firectl}/bin/firectl --skill > skill.txt
+            diff -u ${firectl}/share/firectl/SKILL.md skill.txt
+            touch $out
+          '';
 
           clippy = craneLib.cargoClippy (
             checkArgs
