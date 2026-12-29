@@ -107,7 +107,7 @@ home-manager:
 
 ```nix
 home.file.".claude/skills/firectl/SKILL.md".source =
-  "${inputs.firectl.packages.${pkgs.system}.default}/share/firectl/SKILL.md";
+  "${inputs.firectl.packages.${pkgs.stdenv.hostPlatform.system}.default}/share/firectl/SKILL.md";
 ```
 
 For other agents, add one line to `AGENTS.md`:
