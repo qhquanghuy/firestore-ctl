@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use itertools::Itertools as _;
 
@@ -7,6 +7,79 @@ use super::field::FieldPath;
 use super::value::{Fields, Value};
 
 const MAX_FIELD_DEPTH: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueType {
+    Null,
+    Bool,
+    Int,
+    Double,
+    String,
+    Timestamp,
+    Bytes,
+    Ref,
+    Geo,
+    Array,
+    Map,
+}
+
+impl ValueType {
+    #[must_use]
+    pub fn of(_v: &Value) -> Self {
+        Self::Null
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Null => "null",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Double => "double",
+            Self::String => "string",
+            Self::Timestamp => "timestamp",
+            Self::Bytes => "bytes",
+            Self::Ref => "ref",
+            Self::Geo => "geo",
+            Self::Array => "array",
+            Self::Map => "map",
+        }
+    }
+}
+
+/// How many documents hold one field with each type.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FieldShape {
+    pub types: BTreeMap<ValueType, usize>,
+}
+
+impl FieldShape {
+    #[must_use]
+    pub fn present(&self) -> usize {
+        0
+    }
+
+    #[must_use]
+    pub fn mixed(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionShape {
+    pub sampled: usize,
+    pub fields: BTreeMap<FieldPath, FieldShape>,
+}
+
+impl CollectionShape {
+    #[must_use]
+    pub fn of(_docs: &[Document]) -> Self {
+        Self {
+            sampled: 0,
+            fields: BTreeMap::new(),
+        }
+    }
+}
 
 #[must_use]
 pub fn field_names(docs: &[Document]) -> BTreeSet<FieldPath> {
@@ -36,8 +109,10 @@ fn nested_keys(prefix: &[String], fields: &Fields) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
+    use proptest::prelude::*;
 
     use super::*;
+    use crate::domain::{GeoPoint, arb};
 
     fn doc(data: Fields) -> Document {
         Document {
@@ -103,5 +178,126 @@ mod tests {
                 .collect(),
         );
         assert_eq!(names(&[one, two]), ["a", "b"]);
+    }
+
+    fn holding<const N: usize>(entries: [(&str, Value); N]) -> Document {
+        doc(entries
+            .map(|(k, v)| (k.to_owned(), v))
+            .into_iter()
+            .collect())
+    }
+
+    #[test]
+    fn types_presence_and_mixed_follow_the_sample() {
+        let shape = CollectionShape::of(&[
+            holding([
+                ("age", Value::Int(1)),
+                ("address", map([("city", "Oslo".into())])),
+            ]),
+            holding([("age", "x".into())]),
+            holding([("age", Value::Null), ("name", "Ann".into())]),
+            holding([]),
+        ]);
+        assert_eq!(shape.sampled, 4);
+        let found: Vec<_> = shape
+            .fields
+            .iter()
+            .map(|(path, field)| {
+                let types: Vec<_> = field.types.iter().map(|(t, n)| (*t, *n)).collect();
+                (path.to_firestore(), field.present(), types, field.mixed())
+            })
+            .collect();
+        let field = |path: &str, present, types: &[(ValueType, usize)], mixed| {
+            (path.to_owned(), present, types.to_vec(), mixed)
+        };
+        assert_eq!(
+            found,
+            [
+                field("address", 1, &[(ValueType::Map, 1)], false),
+                field("address.city", 1, &[(ValueType::String, 1)], false),
+                field(
+                    "age",
+                    3,
+                    &[
+                        (ValueType::Null, 1),
+                        (ValueType::Int, 1),
+                        (ValueType::String, 1),
+                    ],
+                    true
+                ),
+                field("name", 1, &[(ValueType::String, 1)], false),
+            ]
+        );
+
+        let mixed = |other: Value| {
+            CollectionShape::of(&[holding([("n", Value::Int(1))]), holding([("n", other)])])
+                .fields
+                .values()
+                .map(FieldShape::mixed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(mixed(Value::Null), [false]);
+        assert_eq!(mixed(Value::Double(1.5)), [true]);
+
+        let empty = CollectionShape::of(&[]);
+        assert_eq!((empty.sampled, empty.fields.len()), (0, 0));
+    }
+
+    #[test]
+    fn every_value_has_a_type_name() {
+        let values = [
+            Value::Null,
+            Value::Bool(true),
+            Value::Int(1),
+            Value::Double(1.5),
+            "a".into(),
+            Value::Timestamp("2026-01-01T00:00:00Z".parse().unwrap()),
+            Value::Bytes(vec![1]),
+            Value::Ref("users/u1".parse().unwrap()),
+            Value::ForeignRef("projects/p/databases/d/documents/users/u1".parse().unwrap()),
+            Value::Geo(GeoPoint::new(1.0, 2.0).unwrap()),
+            Value::Array(Vec::new()),
+            Value::Map(Fields::new()),
+        ];
+        assert_eq!(
+            values.map(|v| ValueType::of(&v).as_str()),
+            [
+                "null",
+                "bool",
+                "int",
+                "double",
+                "string",
+                "timestamp",
+                "bytes",
+                "ref",
+                "ref",
+                "geo",
+                "array",
+                "map"
+            ]
+        );
+    }
+
+    proptest! {
+        #![proptest_config(arb::config())]
+
+        #[test]
+        fn a_shape_counts_each_field_once_per_document(
+            docs in prop::collection::vec(arb::document(), 0..6),
+        ) {
+            let shape = CollectionShape::of(&docs);
+            prop_assert_eq!(shape.sampled, docs.len());
+            let alone: Vec<BTreeSet<FieldPath>> = docs
+                .iter()
+                .map(|doc| field_names(std::slice::from_ref(doc)))
+                .collect();
+            let union: BTreeSet<&FieldPath> = alone.iter().flatten().collect();
+            prop_assert_eq!(shape.fields.keys().collect::<BTreeSet<_>>(), union);
+            for (path, field) in &shape.fields {
+                let holders = alone.iter().filter(|names| names.contains(path)).count();
+                prop_assert_eq!(field.present(), holders);
+                prop_assert!((1..=shape.sampled).contains(&field.present()));
+            }
+        }
     }
 }

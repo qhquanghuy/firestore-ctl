@@ -25,7 +25,7 @@ pub use query::{
     AggregateQuery, Aggregation, Cursor, Direction, Filter, FilterError, Limit, Op, OrderBy, Query,
     Scope, is_document_name, project,
 };
-pub use shape::field_names;
+pub use shape::{CollectionShape, FieldShape, ValueType, field_names};
 pub use value::{
     DocResourceName, Fields, GeoPoint, GeoPointError, ResourceNameError, Timestamp, UpdateTime,
     Value,
