@@ -900,6 +900,23 @@ fn cached_paths_are_offered_for_every_path_argument() {
 }
 
 #[test]
+fn bash_query_document_candidate_keeps_its_trailing_slash() {
+    let cache = seeded_cache(&[], &[]);
+    let db = cache
+        .path()
+        .join("firectl/p/(default)/emulator-127%2E0%2E0%2E1%3A1");
+    std::fs::write(db.join("docs-c-users.json"), cache_entry(&["a@b.com"])).unwrap();
+    let words = ["firectl", "--project", "p", "query", "users/"];
+    let got = candidates_of(completion_cached(&cache, &words, None));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].ends_with('/'),
+        "bash adds a space after {:?}",
+        got[0]
+    );
+}
+
+#[test]
 fn cached_databases_are_offered_for_the_database_flag() {
     let cache = tempfile::tempdir().unwrap();
     let project = cache.path().join("firectl/p");
