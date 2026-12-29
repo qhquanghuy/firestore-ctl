@@ -233,6 +233,26 @@ Terms: see `glossary.md`.
 - **`--database` completes database ids.** They come from the same `ListDatabases` lookup, which names no
   database, cached per project (not per database) for 10 minutes, apart for each emulator host. The database
   typed or set in `FIRECTL_DATABASE` does not change the answer.
+- **Paths complete one level at a time (#13).**
+  - Wherever a path is typed (`get`, `query`, `count`, `collections`, `set`, `update`, `delete`): a word without
+    `/` offers the root collection ids; `users/` offers a document sample of `users`; `users/u1/` offers the
+    subcollections of `users/u1` (`ListCollectionIds`, as `collections users/u1`).
+  - The document sample is one `ListDocuments` page of 20 in name order with `show_missing`, so a document that
+    exists only as the parent of a subcollection is offered too. It is a sample: typing more letters filters the
+    cached 20, it does not ask again, so later documents of a large collection are not offered. An empty field
+    mask asks for names only; the emulator ignores masks, so only the owner's live try shows its effect.
+  - A candidate the path cannot end at ends with `/`, so the shell adds no space: where a document path is wanted
+    (`get`, `collections`, the writes) a collection candidate, and for `query` and `count` a document candidate
+    (`query users/u1/` still parses). `query` and `count` offer collection ids bare, as before.
+  - `--group` offers the root collection ids plus the groups seen while completing paths, cached per database
+    and emulator host. Deeper groups are best effort: a group that was never seen below a completed document is
+    not offered.
+  - Same rules as every lookup: one lookup, 2 s, the cache of the database addressed, nothing on failure.
+    `--start-after` is not completed.
+  - Path completion writes one cache file per parent visited. Old files are not trusted but never removed, so
+    the cache folder grows with use.
+  - Document ids, which can be user ids or emails, are now kept in the cache folder (0700), as file names and as
+    file contents.
 - **bash.**
   - Candidates are shell-escaped for the cursor's quote state.
   - When the quote state is unknown, only plain names are offered (fail closed).

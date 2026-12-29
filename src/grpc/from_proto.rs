@@ -110,6 +110,17 @@ pub(super) fn update_time(t: &prost_types::Timestamp) -> Result<UpdateTime, Gate
     timestamp(t).map(UpdateTime::new)
 }
 
+/// Names only: [`document`] cannot be used, as a missing parent has no update time.
+pub(super) fn doc_paths(
+    r: proto::ListDocumentsResponse,
+    t: &DbTarget,
+) -> Result<Vec<DocPath>, GatewayError> {
+    r.documents
+        .into_iter()
+        .map(|d| doc_path(&d.name, t))
+        .collect()
+}
+
 /// The project part of a name is not compared: Google may name the project by its number.
 pub(super) fn databases(r: admin::ListDatabasesResponse) -> Result<Vec<DatabaseId>, GatewayError> {
     // A partial list would look complete.
@@ -358,6 +369,47 @@ mod tests {
         ));
         assert!(matches!(ids(&["projects/p"]), Err(GatewayError::Other(_))));
         assert_eq!(ids(&[]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn listed_documents_become_paths() {
+        let t = target("p", "d");
+        let listed = |documents| {
+            doc_paths(
+                proto::ListDocumentsResponse {
+                    documents,
+                    ..Default::default()
+                },
+                &t,
+            )
+        };
+        let found = proto::Document {
+            name: "projects/p/databases/d/documents/users/u1".to_owned(),
+            fields: HashMap::from([("n".to_owned(), to_proto::value(&Value::Int(1), &t))]),
+            update_time: Some(prost_types::Timestamp {
+                seconds: 1,
+                nanos: 0,
+            }),
+            ..Default::default()
+        };
+        // A missing parent arrives as a name only.
+        let missing = proto::Document {
+            name: "projects/p/databases/d/documents/users/u2".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            listed(vec![found, missing]),
+            Ok(vec![doc("users/u1"), doc("users/u2")])
+        );
+        let elsewhere = proto::Document {
+            name: "projects/p/databases/d2/documents/users/u1".to_owned(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            listed(vec![elsewhere]),
+            Err(GatewayError::Other(_))
+        ));
+        assert_eq!(listed(Vec::new()), Ok(Vec::new()));
     }
 
     #[test]

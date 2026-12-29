@@ -110,8 +110,10 @@ Add a term here before introducing a new concept; rename code when a term change
 | Term | Meaning |
 |---|---|
 | dynamic completion | The shell calls `firectl` on TAB (`FIRECTL_COMPLETE=zsh|bash`) to get candidates. |
-| lookup | Read-only Firestore call made during completion (list databases, list collections, sample fields), 2 s limit. |
-| completion cache | `~/.cache/firectl/<project>/<database>/`: answers kept 10 min, failures 60 s (negative cache). The database ids of a project are kept beside, in `~/.cache/firectl/<project>/databases.json`, and in `databases-emulator-<host>.json` for each emulator host. |
+| lookup | Read-only Firestore call made during completion (list databases, list collections at the root or under a document, sample document ids, sample fields), 2 s limit. |
+| completion cache | `~/.cache/firectl/<project>/<database>/`: answers kept 10 min, failures 60 s (negative cache). The database ids of a project are kept beside, in `~/.cache/firectl/<project>/databases.json`, and in `databases-emulator-<host>.json` for each emulator host. Below the database folder, `collections-d-<doc>.json` and `docs-c-<collection>.json` keep the answers of path completion, and `groups-seen.json` the groups seen. |
+| groups seen | Collection ids found below documents while completing paths, offered for `--group` beside the root collection ids; kept 10 min after the last path completion that found subcollections. Firestore has no call that lists collection ids at every depth. |
+| document sample | Up to 20 document ids of a collection from one `ListDocuments` page, documents that exist only as parents of subcollections included; offered when completing `<collection>/`. |
 
 ## Quality
 

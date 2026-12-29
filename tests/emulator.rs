@@ -123,6 +123,28 @@ impl Emulator {
     fn create(&self, path: &str, data: &Json) {
         self.ok(&["set", path, "--data", &data.to_string()]);
     }
+
+    /// Completes the last word, as bash asks for it.
+    fn candidates(&self, words: &[&str]) -> Vec<String> {
+        let out = self
+            .firectl(&[])
+            .env("FIRECTL_COMPLETE", "bash")
+            .env("_CLAP_COMPLETE_INDEX", (words.len() - 1).to_string())
+            .env("_CLAP_IFS", "\n")
+            .env("_FIRECTL_COMP_LINE", words.join(" "))
+            .arg("--")
+            .args(words)
+            .assert()
+            .success()
+            .stderr("")
+            .get_output()
+            .clone();
+        String::from_utf8(out.stdout)
+            .expect("utf-8 output")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 fn parse(text: &str) -> Json {
@@ -470,6 +492,26 @@ fn collections_lists_root_and_subcollections() {
         ["notes", "orders"]
     );
     assert_eq!(names(&emu.records(&["collections"])), ["teams", "users"]);
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn paths_complete_from_the_emulator() {
+    let emu = Emulator::project("complete-paths");
+    emu.create("users/u1", &json!({"n": 1}));
+    // `users/u2` exists only as the parent of its subcollection.
+    emu.create("users/u2/orders/o1", &json!({"n": 1}));
+    let items: Vec<String> = (1..=21).map(|i| format!("items/i{i:02}")).collect();
+    for item in &items {
+        emu.create(item, &json!({"n": 1}));
+    }
+    let offered = |command, typed| emu.candidates(&["firectl", command, typed]);
+
+    assert_eq!(offered("get", "u"), ["users/"]);
+    assert_eq!(offered("get", "users/"), ["users/u1", "users/u2"]);
+    assert_eq!(offered("get", "users/u2/"), ["users/u2/orders/"]);
+    assert_eq!(offered("query", "users/u2/"), ["users/u2/orders"]);
+    assert_eq!(offered("get", "items/"), items[..20].to_vec());
 }
 
 #[test]

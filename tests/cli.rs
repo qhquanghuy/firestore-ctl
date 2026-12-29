@@ -193,6 +193,15 @@ fn help_documents_the_databases_command() {
 }
 
 #[test]
+fn help_names_path_completion() {
+    firectl()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(contains("collection and document paths").and(contains("FIRECTL_WRITABLE").not()));
+}
+
+#[test]
 fn bad_filter_is_usage_error() {
     firectl()
         .args([
@@ -854,6 +863,56 @@ fn cached_collections_are_offered_by_prefix() {
             None
         )),
         ["orders"]
+    );
+}
+
+#[test]
+fn cached_paths_are_offered_for_every_path_argument() {
+    let cache = seeded_cache(&["users", "orders"], &[]);
+    let db = cache
+        .path()
+        .join("firectl/p/(default)/emulator-127%2E0%2E0%2E1%3A1");
+    let below: [(&str, &[&str]); 3] = [
+        ("docs-c-users", &["u1", "u2"]),
+        ("collections-d-users%2Fu1", &["orders"]),
+        ("groups-seen", &["stalls"]),
+    ];
+    for (name, ids) in below {
+        std::fs::write(db.join(format!("{name}.json")), cache_entry(ids)).unwrap();
+    }
+    let offered = |words: &[&str]| {
+        let words = [&["firectl", "--project", "p"], words].concat();
+        candidates_of(completion_cached(&cache, &words, None))
+    };
+    assert_eq!(offered(&["get", "us"]), ["users/"]);
+    assert_eq!(offered(&["get", "users/"]), ["users/u1", "users/u2"]);
+    assert_eq!(offered(&["set", "users/u1/"]), ["users/u1/orders/"]);
+    assert_eq!(offered(&["update", "users/u"]), ["users/u1", "users/u2"]);
+    assert_eq!(offered(&["delete", "users/u2"]), ["users/u2"]);
+    assert_eq!(
+        offered(&["collections", "users/"]),
+        ["users/u1", "users/u2"]
+    );
+    assert_eq!(offered(&["query", "users/u1/"]), ["users/u1/orders"]);
+    assert_eq!(offered(&["count", "users/"]), ["users/u1/", "users/u2/"]);
+    assert_eq!(offered(&["query", "--group", "s"]), ["stalls"]);
+    assert_eq!(offered(&["get", "users/u1/orders/"]), Vec::<String>::new());
+}
+
+#[test]
+fn bash_query_document_candidate_keeps_its_trailing_slash() {
+    let cache = seeded_cache(&[], &[]);
+    let db = cache
+        .path()
+        .join("firectl/p/(default)/emulator-127%2E0%2E0%2E1%3A1");
+    std::fs::write(db.join("docs-c-users.json"), cache_entry(&["a@b.com"])).unwrap();
+    let words = ["firectl", "--project", "p", "query", "users/"];
+    let got = candidates_of(completion_cached(&cache, &words, None));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].ends_with('/'),
+        "bash adds a space after {:?}",
+        got[0]
     );
 }
 
