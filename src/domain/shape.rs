@@ -25,8 +25,20 @@ pub enum ValueType {
 
 impl ValueType {
     #[must_use]
-    pub fn of(_v: &Value) -> Self {
-        Self::Null
+    pub fn of(v: &Value) -> Self {
+        match v {
+            Value::Null => Self::Null,
+            Value::Bool(_) => Self::Bool,
+            Value::Int(_) => Self::Int,
+            Value::Double(_) => Self::Double,
+            Value::String(_) => Self::String,
+            Value::Timestamp(_) => Self::Timestamp,
+            Value::Bytes(_) => Self::Bytes,
+            Value::Ref(_) | Value::ForeignRef(_) => Self::Ref,
+            Value::Geo(_) => Self::Geo,
+            Value::Array(_) => Self::Array,
+            Value::Map(_) => Self::Map,
+        }
     }
 
     #[must_use]
@@ -47,21 +59,26 @@ impl ValueType {
     }
 }
 
-/// How many documents hold one field with each type.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FieldShape {
     pub types: BTreeMap<ValueType, usize>,
 }
 
 impl FieldShape {
+    /// A document that holds the field counts under exactly one type.
     #[must_use]
     pub fn present(&self) -> usize {
-        0
+        self.types.values().sum()
     }
 
+    /// Null does not count: it is how an optional field is usually left empty.
     #[must_use]
     pub fn mixed(&self) -> bool {
-        false
+        self.types
+            .keys()
+            .filter(|kind| **kind != ValueType::Null)
+            .nth(1)
+            .is_some()
     }
 }
 
@@ -73,23 +90,40 @@ pub struct CollectionShape {
 
 impl CollectionShape {
     #[must_use]
-    pub fn of(_docs: &[Document]) -> Self {
+    pub fn of(docs: &[Document]) -> Self {
+        let fields = docs
+            .iter()
+            .flat_map(|doc| nested_keys(&[], &doc.data))
+            .filter_map(|(segments, value)| {
+                let path = FieldPath::from_segments(segments).ok()?;
+                Some((path, ValueType::of(value)))
+            })
+            .fold(
+                BTreeMap::<FieldPath, FieldShape>::new(),
+                |mut fields, (path, kind)| {
+                    *fields
+                        .entry(path)
+                        .or_default()
+                        .types
+                        .entry(kind)
+                        .or_default() += 1;
+                    fields
+                },
+            );
         Self {
-            sampled: 0,
-            fields: BTreeMap::new(),
+            sampled: docs.len(),
+            fields,
         }
     }
 }
 
 #[must_use]
 pub fn field_names(docs: &[Document]) -> BTreeSet<FieldPath> {
-    docs.iter()
-        .flat_map(|doc| nested_keys(&[], &doc.data))
-        .filter_map(|segments| FieldPath::from_segments(segments).ok())
-        .collect()
+    CollectionShape::of(docs).fields.into_keys().collect()
 }
 
-fn nested_keys(prefix: &[String], fields: &Fields) -> Vec<Vec<String>> {
+/// A document yields each path once.
+fn nested_keys<'a>(prefix: &[String], fields: &'a Fields) -> Vec<(Vec<String>, &'a Value)> {
     fields
         .iter()
         .flat_map(|(key, value)| {
@@ -101,7 +135,7 @@ fn nested_keys(prefix: &[String], fields: &Fields) -> Vec<Vec<String>> {
             } else {
                 Vec::new()
             };
-            std::iter::once(path).chain(below)
+            std::iter::once((path, value)).chain(below)
         })
         .collect()
 }
