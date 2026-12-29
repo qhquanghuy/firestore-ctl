@@ -22,9 +22,10 @@ use clap_complete::env::{Shells, Zsh};
 use itertools::Itertools as _;
 use serde_json::json;
 
+use crate::app::sample_query;
 use crate::cli::{Cli, CompletionShell, ConnArgs};
 use crate::domain::{
-    AnyPath, CallDeadline, CollectionId, DbTarget, FieldPath, Limit, Op, ProjectId, Query, Scope,
+    AnyPath, CallDeadline, CollectionId, DbTarget, FieldPath, Limit, Op, ProjectId, Scope,
     field_names,
 };
 use crate::grpc;
@@ -603,14 +604,7 @@ fn fetch_databases(target: &DbTarget) -> Option<Vec<String>> {
 }
 
 fn fetch_fields(target: &DbTarget, scope: &Scope) -> Option<Vec<String>> {
-    let query = Query {
-        scope: scope.clone(),
-        filters: Vec::new(),
-        order: Vec::new(),
-        limit: Some(Limit::from(SAMPLE_SIZE)),
-        offset: 0,
-        select: None,
-    };
+    let query = sample_query(scope.clone(), Limit::from(SAMPLE_SIZE));
     within_deadline(async {
         let fs = grpc::connect(target, CallDeadline::default()).await.ok()?;
         let docs = fs.query(&query, None).await.ok()?;

@@ -172,13 +172,14 @@ pub fn authorize(ctx: &Context, req: Request) -> Result<Authorized, AppError> {
     .map(Authorized)
 }
 
+// Firestore has no random sample; the first N by document id is the sample.
 #[must_use]
-pub fn sample_query(scope: Scope, _size: Limit) -> Query {
+pub fn sample_query(scope: Scope, size: Limit) -> Query {
     Query {
         scope,
         filters: Vec::new(),
         order: Vec::new(),
-        limit: None,
+        limit: Some(size),
         offset: 0,
         select: None,
     }
@@ -241,11 +242,18 @@ pub async fn run<F: Firestore>(fs: &F, req: Authorized) -> Result<Output, AppErr
             .await
             .map(Output::Databases)
             .map_err(AppError::Gateway),
-        Cleared::Describe(collection, sample) => Ok(Output::Described {
-            collection,
-            sample,
-            shape: CollectionShape::of(&[]),
-        }),
+        Cleared::Describe(collection, sample) => fs
+            .query(
+                &sample_query(Scope::Collection(collection.clone()), sample),
+                None,
+            )
+            .await
+            .map(|docs| Output::Described {
+                collection,
+                sample,
+                shape: CollectionShape::of(&docs),
+            })
+            .map_err(AppError::Gateway),
     }
 }
 

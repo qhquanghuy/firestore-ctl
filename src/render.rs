@@ -1,5 +1,6 @@
 //! Pure: no I/O, no environment; `main` prints the returned strings.
 
+use std::cmp::Reverse;
 use std::fmt::{Display, Write as _};
 use std::iter;
 use std::slice;
@@ -10,7 +11,10 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::app::{AppError, Output, Preview};
 use crate::codec::{mark_selected, plain_json, typed_json};
-use crate::domain::{Aggregation, Change, DbTarget, Document, FieldPath, IndexAdvice, Value};
+use crate::domain::{
+    Aggregation, Change, CollectionPath, CollectionShape, DbTarget, Document, FieldPath,
+    FieldShape, IndexAdvice, Limit, Value,
+};
 use crate::exit::exit_code_value;
 use crate::port::{AggregateResult, GatewayError, IndexInfo, Written};
 
@@ -88,7 +92,15 @@ pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) ->
                 header: vec!["database".to_owned()],
                 rows: ds.iter().map(|d| vec![d.to_string()]).collect(),
             }),
-            Output::Described { .. } => String::new(),
+            Output::Described {
+                collection,
+                sample,
+                shape,
+            } => {
+                let mut out = line(&sampling_statement(collection, *sample, shape.sampled));
+                out.push_str(&table_text(&shape_grid(shape)));
+                out
+            }
             Output::Written { path, result } => {
                 table_text(&entries_grid(&written_entries(&path.to_string(), *result)))
             }
@@ -109,14 +121,49 @@ pub fn render_with(o: &Output, command: Option<&[String]>, opts: &RenderOpts) ->
     }
 }
 
+/// The statement is not a record, so jsonl and json leave it to stderr.
 #[must_use]
-pub fn sampling_note(_o: &Output, _opts: &RenderOpts) -> Option<String> {
-    None
+pub fn sampling_note(o: &Output, opts: &RenderOpts) -> Option<String> {
+    let Output::Described {
+        collection,
+        sample,
+        shape,
+    } = o
+    else {
+        return None;
+    };
+    match opts.format {
+        Format::Jsonl | Format::Json => {
+            let statement = sampling_statement(collection, *sample, shape.sampled);
+            Some(format!("note: {statement}\n"))
+        }
+        Format::Table => None,
+    }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used once describe renders"))]
-fn percent(_count: usize, _of: usize) -> String {
-    String::new()
+fn sampling_statement(collection: &CollectionPath, sample: Limit, sampled: usize) -> String {
+    let asked = sample.get();
+    let statement = if sampled == 0 {
+        format!("{collection} has no documents")
+    } else if usize::try_from(asked).is_ok_and(|asked| sampled >= asked) {
+        format!(
+            "sampled the first {sampled} documents of {collection} by document id; Firestore has no random sample"
+        )
+    } else {
+        format!("sampled all {sampled} documents of {collection} (fewer than --sample {asked})")
+    };
+    escape_controls(&statement)
+}
+
+/// Rounded to the nearest percent, but a minority is never 0% and never looks like all.
+fn percent(count: usize, of: usize) -> String {
+    let nearest = (count * 200 + of).checked_div(of * 2).unwrap_or(0);
+    let shown = if 0 < count && count < of {
+        nearest.clamp(1, 99)
+    } else {
+        nearest
+    };
+    format!("{shown}%")
 }
 
 /// [`render`] for documents that arrive page by page: the pages and the end, joined, are the same
@@ -493,7 +540,13 @@ fn shape(o: &Output, command: Option<&[String]>, typing: Typing) -> Shape {
         Output::Databases(ds) => {
             Shape::Many(ds.iter().map(|d| Json::String(d.to_string())).collect())
         }
-        Output::Described { .. } => Shape::Many(Vec::new()),
+        Output::Described { shape, .. } => Shape::Many(
+            shape
+                .fields
+                .iter()
+                .map(|(path, field)| field_json(path, field, shape.sampled))
+                .collect(),
+        ),
         Output::Written { path, result } => {
             Shape::One(object(written_entries(&path.to_string(), *result)))
         }
@@ -549,9 +602,53 @@ fn index_json(i: &IndexInfo) -> Json {
     })
 }
 
+fn field_json(path: &FieldPath, field: &FieldShape, sampled: usize) -> Json {
+    let types = field
+        .types
+        .iter()
+        .map(|(kind, count)| (kind.as_str().to_owned(), Json::from(*count)))
+        .collect();
+    json!({
+        "field": path.to_firestore(),
+        "mixed": field.mixed(),
+        "present": field.present(),
+        "sampled": sampled,
+        "types": object(types),
+    })
+}
+
 struct Grid {
     header: Vec<String>,
     rows: Vec<Vec<String>>,
+}
+
+fn shape_grid(shape: &CollectionShape) -> Grid {
+    Grid {
+        header: ["field", "types", "presence", "mixed"]
+            .map(str::to_owned)
+            .to_vec(),
+        rows: shape
+            .fields
+            .iter()
+            .map(|(path, field)| {
+                // A stable sort, so equal counts stay in `ValueType` order.
+                let types = field
+                    .types
+                    .iter()
+                    .sorted_by_key(|(_, count)| Reverse(**count))
+                    .map(|(kind, count)| {
+                        format!("{} {}", kind.as_str(), percent(*count, field.present()))
+                    })
+                    .join(", ");
+                vec![
+                    path.to_firestore(),
+                    types,
+                    percent(field.present(), shape.sampled),
+                    if field.mixed() { "mixed" } else { "" }.to_owned(),
+                ]
+            })
+            .collect(),
+    }
 }
 
 fn indexes_grid(is: &[IndexInfo]) -> Grid {
@@ -652,8 +749,8 @@ mod tests {
     use crate::app::Planned;
     use crate::domain::arb;
     use crate::domain::{
-        Aggregation, Change, CollectionShape, DeleteDoc, Document, Fields, Filter, Guard, Limit,
-        OrderBy, Query, Scope, Value, Write, required_index,
+        Aggregation, Change, DeleteDoc, Document, Fields, Filter, Guard, OrderBy, Query, Scope,
+        Value, Write, required_index,
     };
     use crate::policy::WritePolicy;
     use crate::port::{AggregateResult, GatewayError, IndexInfo, IndexState, Written};
