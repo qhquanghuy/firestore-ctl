@@ -408,7 +408,7 @@ fn below_cache_name(parent: Option<&AnyPath>) -> String {
     }
 }
 
-/// One level below what was typed up to the last `/`, which is kept as typed.
+/// The typed head is kept as typed.
 fn path_candidates(
     inv: &Invocation,
     kind: PathKind,
@@ -602,8 +602,6 @@ fn field_position(kind: FieldKind, current: &str) -> FieldPosition<'_> {
     }
 }
 
-/// The ids one level below `parent`: the root collections, the subcollections of a document, or a
-/// sample of the documents of a collection.
 fn fetch_below(target: &DbTarget, parent: Option<&AnyPath>) -> Option<Vec<String>> {
     within_deadline(async {
         let fs = grpc::connect(target, CallDeadline::default()).await.ok()?;
