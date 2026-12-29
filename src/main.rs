@@ -14,7 +14,7 @@ use firectl::domain::DbTarget;
 use firectl::exit::exit_code;
 use firectl::grpc;
 use firectl::policy::{PolicyError, WritePolicy};
-use firectl::render::{DocStream, render, render_error, render_with};
+use firectl::render::{DocStream, render, render_error, render_with, sampling_note};
 
 /// Flushed, because stdout is line-buffered even in a pipe. A closed pipe (`| head`) means the
 /// reader went away, which is not an error worth reporting.
@@ -142,6 +142,9 @@ async fn run() -> ExitCode {
     match outcome {
         Ok(Done::Output(output)) => {
             if let Some(note) = truncation_note(default_limit, &output) {
+                eprint!("{note}");
+            }
+            if let Some(note) = sampling_note(&output, &opts) {
                 eprint!("{note}");
             }
             if let Output::Preview(p) = &output {
