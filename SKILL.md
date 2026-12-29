@@ -42,7 +42,8 @@ Firestore bills every document a query returns. So:
   prints `{"count":N}`. `--sum <field>` and `--avg <field>` add the sum and the average of
   a field. With them, `count`, every sum and every average cover only the documents that
   hold all the fields named by `--sum` and `--avg`. For separate figures, make one call per
-  field.
+  field. Sum and average skip values that are not numbers (a string, `null`), but `count` still
+  includes those documents: for an average use `--avg`, not the sum divided by `count`.
 - Keep output small: `--select status,total` returns only those fields.
 - `query` stops at 100 documents unless `--limit N` or `--all`; a note on stderr says when it
   stopped at that default.
