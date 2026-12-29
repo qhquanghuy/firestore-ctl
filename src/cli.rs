@@ -1498,6 +1498,36 @@ mod tests {
         assert!(Cli::try_parse_from(["firectl", "--project", "p", "databases", "extra"]).is_err());
     }
 
+    #[test]
+    fn describe_is_a_read_of_a_collection_sample() {
+        let describe = |collection: &str, sample: u32| Request::Describe {
+            collection: collection.parse().unwrap(),
+            sample: Limit::from(NonZeroU32::new(sample).unwrap()),
+        };
+        assert_eq!(request(&["describe", "users"]), Ok(describe("users", 100)));
+        assert_eq!(
+            request(&["describe", "users", "--sample", "5"]),
+            Ok(describe("users", 5))
+        );
+        assert_eq!(
+            request(&["describe", "users/u1/orders"]),
+            Ok(describe("users/u1/orders", 100))
+        );
+        let cli = parsed(&["describe", "users"]);
+        assert!(!cli.cmd.is_write());
+        assert_eq!(cli.cmd.default_format(), Format::Jsonl);
+        for args in [
+            &["describe", "users/u1"][..],
+            &["describe", "users", "--sample", "0"],
+            &["describe"],
+        ] {
+            let line = ["firectl", "--project", "p"]
+                .into_iter()
+                .chain(args.iter().copied());
+            assert!(Cli::try_parse_from(line).is_err(), "{args:?}");
+        }
+    }
+
     const T: &str = "2026-01-05T10:00:00.123456789Z";
 
     #[derive(Clone, Copy)]

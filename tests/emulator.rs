@@ -753,6 +753,61 @@ fn a_query_stopping_at_the_default_limit_says_so_on_stderr() {
 
 #[test]
 #[ignore = "needs FIRESTORE_EMULATOR_HOST"]
+fn describe_reports_each_field_of_a_sample_from_the_emulator() {
+    let emu = Emulator::project("describe");
+    emu.create("users/u1", &json!({"age": 30, "address": {"city": "Oslo"}}));
+    emu.create("users/u2", &json!({"age": "31"}));
+    emu.create("users/u3", &json!({"name": "Ann"}));
+    let run = |args: &[&str]| {
+        let out = emu.firectl(args).assert().success().get_output().clone();
+        (
+            String::from_utf8(out.stdout).expect("utf-8 stdout"),
+            String::from_utf8(out.stderr).expect("utf-8 stderr"),
+        )
+    };
+    let fields = |records: &[Json]| {
+        records
+            .iter()
+            .map(|r| r["field"].as_str().expect("a field").to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let (stdout, stderr) = run(&["describe", "users"]);
+    assert_eq!(
+        stderr,
+        "note: sampled all 3 documents of users (fewer than --sample 100)\n"
+    );
+    let all = records(&stdout);
+    assert_eq!(fields(&all), ["address", "address.city", "age", "name"]);
+    assert_eq!(
+        all[2],
+        json!({"field": "age", "mixed": true, "present": 2, "sampled": 3,
+               "types": {"int": 1, "string": 1}})
+    );
+
+    let (stdout, stderr) = run(&["describe", "users", "--sample", "2"]);
+    assert_eq!(
+        stderr,
+        "note: sampled the first 2 documents of users by document id; Firestore has no random sample\n"
+    );
+    let two = records(&stdout);
+    assert_eq!(fields(&two), ["address", "address.city", "age"]);
+    assert!(two.iter().all(|r| r["sampled"] == 2), "{stdout}");
+
+    let (stdout, stderr) = run(&["describe", "users", "--format", "table"]);
+    assert_eq!(stderr, "");
+    assert_eq!(
+        stdout.lines().next(),
+        Some("sampled all 3 documents of users (fewer than --sample 100)")
+    );
+
+    let (stdout, stderr) = run(&["describe", "nothing_here"]);
+    assert_eq!(stdout, "");
+    assert_eq!(stderr, "note: nothing_here has no documents\n");
+}
+
+#[test]
+#[ignore = "needs FIRESTORE_EMULATOR_HOST"]
 fn query_all_streams_every_document_once_and_stops_for_a_closed_reader() {
     let emu = Emulator::project("scan");
     // Padded so that the whole result is larger than a pipe holds.
