@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
 use std::io::Read;
@@ -29,8 +30,20 @@ use crate::render::{Format, Layout, RenderOpts, Typing};
 
 const DEFAULT_LIMIT: NonZeroU32 = NonZeroU32::new(100).unwrap();
 
+// One source: the Nix package installs this same file.
+pub const SKILL: &str = include_str!("../SKILL.md");
+
+/// Answered before clap parses, which would ask for a subcommand first.
+#[must_use]
+pub fn asks_for_skill(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().skip(1).eq([OsString::from("--skill")])
+}
+
 const SEE_ROOT_HELP: &str =
     "Value syntax, field quoting, typed JSON tags and exit codes: run `firectl --help`.";
+
+const SKILL_POINTER: &str =
+    "Agents: run `firectl --skill` first; it prints the guide for coding agents.";
 
 const LONG_HELP: &str = r#"Values (--where, --set, lists):
   null  true  false     literals
@@ -140,8 +153,10 @@ Exit codes:
 /// Reads work everywhere; writes (`set`, `update`, `delete`) work only on databases
 /// the operator has enabled for writing, and fail with exit code 6 otherwise. `--dry-run`
 /// previews a write anywhere.
+///
+/// Agents: run `firectl --skill` first; it prints the guide for coding agents.
 #[derive(Debug, Parser)]
-#[command(name = "firectl", version, after_long_help = LONG_HELP)]
+#[command(name = "firectl", version, after_help = SKILL_POINTER, after_long_help = LONG_HELP)]
 pub struct Cli {
     #[command(flatten)]
     pub conn: ConnArgs,
@@ -908,6 +923,27 @@ mod tests {
 
     fn field(s: &str) -> FieldPath {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn only_a_lone_skill_flag_asks_for_the_guide() {
+        let asks = |args: &[&str]| asks_for_skill(args.iter().map(OsString::from));
+        for args in [
+            &["firectl", "--skill"][..],
+            &["/nix/store/x-firectl/bin/firectl", "--skill"],
+        ] {
+            assert!(asks(args), "{args:?}");
+        }
+        for args in [
+            &["firectl"][..],
+            &["firectl", "--skill", "get", "u/1"],
+            &["firectl", "--project", "p", "--skill"],
+            &["firectl", "get", "--skill"],
+            &["firectl", "--skil"],
+            &["firectl", "skill"],
+        ] {
+            assert!(!asks(args), "{args:?}");
+        }
     }
 
     #[test]

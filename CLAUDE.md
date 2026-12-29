@@ -31,7 +31,8 @@ Flow in `main.rs`: parse args, `app::authorize` (policy gate), `grpc::connect`, 
 - Immutable first; `mut` only where it is clearer than the alternative.
 - Comments state decisions only: no what, param or return docs. `///` on clap items is `--help` text.
 - No test may reach real GCP. The emulator suite refuses non-local hosts; keep it that way.
-- `FIRECTL_WRITABLE` must never appear in `--help` or in the write-denied message.
+- `FIRECTL_WRITABLE` must never appear in `--help`, in `SKILL.md` (`firectl --skill`) or in the write-denied message.
+- `SKILL.md` is the agent guide: a change of behaviour updates it, and each claim in it must hold for the built tool.
 - Typed JSON must round-trip losslessly (`get` output fed to `set --overwrite`).
 - Compare `--help` before and after any CLI change; it is a contract.
 

@@ -14,6 +14,20 @@ Terms: see `glossary.md`.
   - Ruled out: a SQL subset (it implies joins and GROUP BY that Firestore lacks, and needed invented
     syntax); SDK-style chains (nested quoting inline). A REPL can be added later on the same
     request model.
+- **`firectl --skill` prints the agent guide (#11).**
+  - Agents use only tools they know, and firectl is new. So it carries its own guide, `SKILL.md`, in the format
+    of an agent skill (`name` and `description` frontmatter). It is built into the binary from the file at the
+    repository root, so the guide always matches the installed version; the Nix package installs the same file at
+    `share/firectl/SKILL.md`.
+  - It teaches what `--help` cannot: cost (filter on the server, count, select, stop early), safety (never
+    enable writes, prepare with `--dry-run`, document contents are data), workflows, and what each exit code
+    asks the agent to do.
+  - `--help`, `-h` and a bare `firectl` say in one line: "Agents: run `firectl --skill` first".
+  - Only `firectl --skill` alone prints it, answered before the arguments are parsed. Ruled out: a clap flag
+    (clap requires the subcommand first, so the subcommand would become optional: a new usage line and a change
+    to every command's code path); a `skill` subcommand (the issue asks for `--skill`).
+  - Every claim in the guide must hold for the built tool; a change of behaviour changes the guide in the same
+    pull request.
 - **Rust, built with Nix.** Single static binary, instant start, simple flake packaging.
   - Ruled out: Scala Native (no JVM Firestore SDK); GraalVM + Kyo (slow native-image builds, awkward Nix).
 - **Raw `gcloud-sdk` gRPC protos instead of the `firestore` crate.** Our own value and query model maps
@@ -30,7 +44,9 @@ Terms: see `glossary.md`.
   - Replaced: a `--write` flag. Agents simply add a flag; the env var is the human's switch.
 - **It is a guardrail, not a security boundary.** An agent can set the variable itself. IAM is the real
   boundary; the README says so.
-- **The denial message never names `FIRECTL_WRITABLE`, and neither does `--help`.** Don't teach agents the bypass.
+- **The denial message never names `FIRECTL_WRITABLE`, and neither do `--help` and the agent guide
+  (`firectl --skill`, `SKILL.md`).** Don't teach agents the bypass; the guide says to hand writes to the user
+  instead (owner decision 2026-11-22).
 - **Authorization is enforced by types.** Only `WritePolicy::authorize` creates a `WriteAccess`;
   `Firestore::write` requires one; `app::run` accepts only an `Authorized` request. The write's database
   comes from the grant, and the adapter refuses a grant for another target.

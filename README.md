@@ -95,6 +95,43 @@ project you can reach, which is rarely what you mean.
 - No wildcards.
 - A malformed value fails writes (exit 1) and leaves reads working.
 
+## Agents
+
+`firectl --skill` prints a guide for coding agents: how to read cheaply, what the exit codes
+ask for, and how to prepare a write. It is the [`SKILL.md`](SKILL.md) of this repository, built
+into the binary, so it matches the installed version. `--help` points to it. Tell an agent:
+"run `firectl --skill` before using firectl".
+
+The Nix package installs the same file at `share/firectl/SKILL.md`. For Claude Code with
+home-manager:
+
+```nix
+home.file.".claude/skills/firectl/SKILL.md".source =
+  "${inputs.firectl.packages.${pkgs.stdenv.hostPlatform.system}.default}/share/firectl/SKILL.md";
+```
+
+For other agents, add one line to `AGENTS.md`:
+
+```markdown
+- firectl: Firestore from the shell. Run `firectl --skill` before first use.
+```
+
+### Safe use
+
+- IAM is the boundary. Give the agent read-only credentials (`roles/datastore.viewer`), through
+  `GOOGLE_APPLICATION_CREDENTIALS` or impersonation.
+- Keep `FIRECTL_WRITABLE` unset where agents touch production.
+- Claude Code: put `"Bash(firectl set:*)"`, `"Bash(firectl update:*)"` and
+  `"Bash(firectl delete:*)"` on `permissions.ask`. These rules match by prefix, so a command with
+  flags before the verb, such as the command a preview prints, is not matched. They are a
+  reminder, not a boundary: the human runs the printed command.
+- Enable point-in-time recovery on the database, so the data from before a bad write can be
+  recovered.
+- The workflow: the agent prepares a write with `--dry-run`; the human reads it and runs the
+  printed command.
+- Documents can carry prompt injection: text written to steer an agent.
+- Every document the agent reads goes into its context.
+
 ## Commands
 
 ```sh
@@ -232,7 +269,9 @@ It keeps the order of `--order-by` and the filters. A start document that is gon
 alphabetical order), and says on stderr how it sampled: Firestore has no random sample, so it
 reads the first N documents by document id (`--sample`, default 100). `--format table` shows
 shares in percent, with that statement as its first line. A field is mixed when it holds two or
-more types besides null; an `==` filter on it matches only one of them. For example,
+more types besides null. `==` and the range filters match only values of their own type, and
+integers and doubles count as one type: `n == 1` matches `1` and `1.0`, not `"1"`;
+`--where 'n in [1, "1"]'` matches all three. For example,
 `firectl describe users | jq -r 'select(.mixed) | .field'` lists the mixed fields.
 
 ### Guarded writes
