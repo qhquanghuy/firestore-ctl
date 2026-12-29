@@ -56,7 +56,7 @@ Add a term here before introducing a new concept; rename code when a term change
 | resume | `query --all --start-after <doc>`: a scan that starts after a given document, as if that document had ended a page. Its cursor is read from that document, one more call. | `app::scan_from` (app.rs) |
 | describe | `firectl describe <collection>`: the collection shape of the first N documents by document id (`--sample`, default 100), read in one call; it states how it sampled (stderr, or the first line of a table). Its sample holds whole, existing documents: it is not the document sample of completion (ids only, see "Completion"). | `Request::Describe` (app.rs) |
 | collection shape | Per field path of a sample (nested maps flattened as in field completion, 3 levels deep): the value types seen with their counts, and how many documents hold the field. Types: null, bool, int, double, string, timestamp, bytes, ref, geo, array, map. | `CollectionShape`, `FieldShape`, `ValueType` (domain/shape.rs) |
-| mixed field | A field of the sample with two or more types besides null: an `==` filter on it matches only the documents of one type. | `FieldShape::mixed` |
+| mixed field | A field of the sample with two or more types besides null. `==` and the range filters (`<`, `<=`, `>`, `>=`) match only values of their own type, and integers and doubles count as one type (numbers): `n == 1` matches `1` and `1.0`, not `"1"`. | `FieldShape::mixed` |
 | index advice | What firectl prints when a query needs a missing index: a composite `gcloud` command, or (single-field) a description + console URL. | `IndexAdvice` (domain/index.rs) |
 
 ## Writes
@@ -83,6 +83,7 @@ Add a term here before introducing a new concept; rename code when a term change
 | write access (grant) | Proof that the policy allowed a write to one target. Only `WritePolicy::authorize` creates it; `Firestore::write` requires it. | `WriteAccess` |
 | write denied | The policy refused; exit 6. Message never names `FIRECTL_WRITABLE`. | `WriteDenied` |
 | authorized request | A request cleared by policy; the only thing `app::run` accepts. | `Authorized` (app.rs) |
+| agent guide | `SKILL.md` at the repository root: how a coding agent uses firectl cheaply and safely. Built into the binary; `firectl --skill` prints it, and the Nix package installs the same file. It never names the write switch. | `SKILL` (cli.rs) |
 
 ## Architecture
 
